@@ -1,0 +1,171 @@
+function point(x, y) { return { x: Math.round(x), y: Math.round(y) }; }
+function key(pointLike) { return `${Math.round(pointLike.x)},${Math.round(pointLike.y)}`; }
+function orthogonal(a, b) { return a.x === b.x || a.y === b.y; }
+function segmentIntersects(a, b, c, d) {
+  if (a.x === b.x && c.y === d.y) return c.x <= a.x && a.x <= d.x && Math.min(a.y, b.y) <= c.y && c.y <= Math.max(a.y, b.y);
+  if (a.y === b.y && c.x === d.x) return c.y <= a.y && a.y <= d.y && Math.min(a.x, b.x) <= c.x && c.x <= Math.max(a.x, b.x);
+  if (a.x === b.x && c.x === d.x && a.x === c.x) return Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)) <= Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y));
+  if (a.y === b.y && c.y === d.y && a.y === c.y) return Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)) <= Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x));
+  return false;
+}
+
+function pieces(start, end, gaps) {
+  const lo = Math.min(start, end); const hi = Math.max(start, end);
+  const intervals = (gaps || []).map((gap) => [Math.max(lo, gap - 17), Math.min(hi, gap + 17)]).sort((a, b) => a[0] - b[0]);
+  const out = []; let cursor = lo;
+  for (const [from, to] of intervals) { if (from > cursor) out.push([cursor, from]); cursor = Math.max(cursor, to); }
+  if (cursor < hi) out.push([cursor, hi]);
+  return out;
+}
+
+function roomWalls(room, openings = {}) {
+  if (!room) return [];
+  const walls = [];
+  for (const [from, to] of pieces(room.x, room.x + room.w, openings.top)) walls.push([point(from, room.y), point(to, room.y)]);
+  for (const [from, to] of pieces(room.x, room.x + room.w, openings.bottom)) walls.push([point(from, room.y + room.h), point(to, room.y + room.h)]);
+  for (const [from, to] of pieces(room.y, room.y + room.h, openings.left)) walls.push([point(room.x, from), point(room.x, to)]);
+  for (const [from, to] of pieces(room.y, room.y + room.h, openings.right)) walls.push([point(room.x + room.w, from), point(room.x + room.w, to)]);
+  return walls;
+}
+
+function solidWalls(layout, graph) {
+  const { decision, lounge, smoking, restroom, extra } = layout.rooms;
+  if (layout.mode === "wide") return [
+    ...roomWalls(decision, { right: [graph.nodes.door_decision.y] }),
+    ...roomWalls(lounge, { right: [graph.nodes.door_lounge.y], bottom: [graph.nodes.door_smoking.x] }),
+    ...roomWalls(smoking, { top: [graph.nodes.door_smoking.x] }),
+    ...roomWalls(restroom, { right: [graph.nodes.door_restroom.y] }),
+    ...(extra ? roomWalls(extra, { right: [graph.nodes.door_extra.y] }) : []),
+  ];
+  return [
+    ...roomWalls(decision, { bottom: [graph.nodes.door_dec_studio.x] }),
+    ...roomWalls(layout.rooms.office, { top: [graph.nodes.door_dec_studio.x], bottom: [graph.nodes.door_studio_lounge.x] }),
+    ...roomWalls(lounge, { top: [graph.nodes.door_studio_lounge.x], bottom: [graph.nodes.door_lounge_smoking.x, graph.nodes.door_lounge_restroom.x] }),
+    ...roomWalls(smoking, { top: [graph.nodes.door_lounge_smoking.x] }),
+    ...roomWalls(restroom, { top: [graph.nodes.door_lounge_restroom.x] }),
+  ];
+}
+
+function addEdge(graph, from, to, via = []) {
+  const path = [graph.nodes[from], ...via, graph.nodes[to]];
+  for (let index = 1; index < path.length; index += 1) if (!orthogonal(path[index - 1], path[index])) throw new Error(`non-orthogonal edge ${from} -> ${to}`);
+  graph.edges[from] ||= []; graph.edges[to] ||= [];
+  const distance = path.slice(1).reduce((sum, node, index) => sum + Math.abs(node.x - path[index].x) + Math.abs(node.y - path[index].y), 0);
+  graph.edges[from].push({ to, path, distance });
+  graph.edges[to].push({ to: from, path: [...path].reverse(), distance });
+}
+
+function addWide(layout, graph) {
+  const { decision, lounge, smoking, restroom, extra, office } = layout.rooms;
+  const h = layout.hall;
+  Object.assign(graph.nodes, {
+    hall_top: point(h.x, h.top), hall_mid: point(h.x, h.mid), hall_bot: point(h.x, h.bot),
+    door_decision: point(decision.x + decision.w, h.top), decision_hub: point(decision.x + decision.w - 50, h.top),
+    door_lounge: point(lounge.x + lounge.w, h.mid), lounge_hub: point(lounge.x + lounge.w - 56, h.mid),
+    coffee: point(lounge.x + 76, lounge.y + 148), treadmill: point(lounge.x + lounge.w - 76, lounge.y + 160),
+    door_smoking: point(smoking.x + smoking.w - 42, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 42, smoking.y + 42),
+    door_restroom: point(restroom.x + restroom.w, h.bot), restroom_hub: point(restroom.x + restroom.w - 44, h.bot),
+  });
+  addEdge(graph, "hall_top", "hall_mid"); addEdge(graph, "hall_mid", "hall_bot");
+  addEdge(graph, "hall_top", "door_decision"); addEdge(graph, "door_decision", "decision_hub");
+  addEdge(graph, "hall_mid", "door_lounge"); addEdge(graph, "door_lounge", "lounge_hub");
+  addEdge(graph, "lounge_hub", "coffee", [point(graph.nodes.lounge_hub.x, graph.nodes.coffee.y)]);
+  addEdge(graph, "lounge_hub", "treadmill", [point(graph.nodes.lounge_hub.x, graph.nodes.treadmill.y)]);
+  addEdge(graph, "lounge_hub", "door_smoking", [point(graph.nodes.door_smoking.x, graph.nodes.lounge_hub.y)]);
+  addEdge(graph, "door_smoking", "smoking_hub");
+  addEdge(graph, "hall_bot", "door_restroom"); addEdge(graph, "door_restroom", "restroom_hub");
+  if (extra) { graph.nodes.door_extra = point(extra.x + extra.w, extra.y + 60); graph.nodes.extra_hub = point(extra.x + extra.w - 46, extra.y + 60); addEdge(graph, "hall_bot", "door_extra", [point(h.x, graph.nodes.door_extra.y)]); addEdge(graph, "door_extra", "extra_hub"); }
+  for (const desk of layout.desks) {
+    graph.nodes[desk.id] = point(desk.x, desk.y + 12);
+    graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y);
+    graph.nodes[`${desk.id}:side`] = point(desk.side.x, desk.side.y);
+    graph.nodes[`${desk.id}:hall`] = point(h.x, desk.side.y);
+    addEdge(graph, desk.id, `${desk.id}:front`);
+    addEdge(graph, `${desk.id}:front`, `${desk.id}:side`);
+    addEdge(graph, `${desk.id}:side`, `${desk.id}:hall`);
+    addEdge(graph, `${desk.id}:hall`, "hall_mid", [point(h.x, graph.nodes.hall_mid.y)]);
+  }
+  graph.forbidden = [restroom];
+}
+
+function addNarrow(layout, graph) {
+  const { decision, lounge, smoking, restroom, office } = layout.rooms;
+  const cx = layout.hall.x;
+  Object.assign(graph.nodes, {
+    decision_hub: point(cx, decision.y + 98), door_dec_studio: point(cx, decision.y + decision.h), studio_center_aisle: point(cx, office.y + 42),
+    door_studio_lounge: point(cx, office.y + office.h), lounge_hub: point(cx, lounge.y + 72),
+    coffee: point(lounge.x + 70, lounge.y + 150), treadmill: point(lounge.x + lounge.w - 70, lounge.y + 150),
+    door_lounge_smoking: point(smoking.x + smoking.w - 38, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 38, smoking.y + 42),
+    door_lounge_restroom: point(restroom.x + 42, lounge.y + lounge.h), restroom_hub: point(restroom.x + 42, restroom.y + 42),
+  });
+  addEdge(graph, "decision_hub", "door_dec_studio"); addEdge(graph, "door_dec_studio", "studio_center_aisle"); addEdge(graph, "studio_center_aisle", "door_studio_lounge"); addEdge(graph, "door_studio_lounge", "lounge_hub");
+  addEdge(graph, "lounge_hub", "coffee", [point(graph.nodes.coffee.x, graph.nodes.lounge_hub.y)]);
+  addEdge(graph, "lounge_hub", "treadmill", [point(graph.nodes.treadmill.x, graph.nodes.lounge_hub.y)]);
+  addEdge(graph, "lounge_hub", "door_lounge_smoking", [point(graph.nodes.door_lounge_smoking.x, graph.nodes.lounge_hub.y)]); addEdge(graph, "door_lounge_smoking", "smoking_hub");
+  addEdge(graph, "lounge_hub", "door_lounge_restroom", [point(graph.nodes.door_lounge_restroom.x, graph.nodes.lounge_hub.y)]); addEdge(graph, "door_lounge_restroom", "restroom_hub");
+  for (const desk of layout.desks) {
+    graph.nodes[desk.id] = point(desk.x, desk.y + 12); graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y); graph.nodes[`${desk.id}:side`] = point(desk.side.x, desk.front.y); graph.nodes[`${desk.id}:aisle`] = point(cx, desk.front.y);
+    addEdge(graph, desk.id, `${desk.id}:front`); addEdge(graph, `${desk.id}:front`, `${desk.id}:side`); addEdge(graph, `${desk.id}:side`, `${desk.id}:aisle`); addEdge(graph, `${desk.id}:aisle`, "studio_center_aisle");
+  }
+  graph.forbidden = [restroom];
+}
+
+export function doorwayGraph(layout) {
+  const graph = { layout, nodes: {}, edges: {}, walls: [], forbidden: [] };
+  if (layout.mode === "wide") addWide(layout, graph); else addNarrow(layout, graph);
+  graph.walls = solidWalls(layout, graph);
+  return graph;
+}
+
+export function shortestPath(graph, from, to) {
+  if (!graph.nodes[from] || !graph.nodes[to]) return null;
+  const distances = new Map([[from, 0]]); const prev = new Map(); const pending = new Set(Object.keys(graph.nodes));
+  while (pending.size) {
+    let node = null;
+    for (const candidate of pending) if (distances.has(candidate) && (!node || distances.get(candidate) < distances.get(node))) node = candidate;
+    if (!node) break;
+    pending.delete(node); if (node === to) break;
+    for (const edge of graph.edges[node] || []) {
+      if (!pending.has(edge.to)) continue;
+      const next = distances.get(node) + edge.distance;
+      if (next < (distances.get(edge.to) ?? Infinity)) { distances.set(edge.to, next); prev.set(edge.to, { from: node, edge }); }
+    }
+  }
+  if (!distances.has(to)) return null;
+  const parts = []; let cursor = to;
+  while (cursor !== from) { const step = prev.get(cursor); if (!step) return null; parts.unshift(step.edge.path); cursor = step.from; }
+  return parts.flatMap((part, index) => index ? part.slice(1) : part);
+}
+
+export function routeNodes(graph, path) {
+  return Object.entries(graph.nodes).filter(([, node]) => (path || []).some((step) => key(node) === key(step))).map(([name]) => name);
+}
+
+export function isOrthogonalPath(path) { return Boolean(path?.length) && path.slice(1).every((node, index) => orthogonal(path[index], node)); }
+export function hitsSolidWall(graph, path) { return (path || []).slice(1).some((node, index) => graph.walls.some(([a, b]) => segmentIntersects(path[index], node, a, b))); }
+export function intersectsRect(path, rect) {
+  if (!rect) return false;
+  return (path || []).slice(1).some((node, index) => {
+    const a = path[index], b = node;
+    if (a.x === b.x) return a.x > rect.x && a.x < rect.x + rect.w && Math.max(Math.min(a.y, b.y), rect.y) < Math.min(Math.max(a.y, b.y), rect.y + rect.h);
+    return a.y > rect.y && a.y < rect.y + rect.h && Math.max(Math.min(a.x, b.x), rect.x) < Math.min(Math.max(a.x, b.x), rect.x + rect.w);
+  });
+}
+
+export function travelPlan(path, speed = 95) {
+  const safeSpeed = Math.max(90, Math.min(105, speed));
+  const segments = (path || []).slice(1).map((node, index) => {
+    const from = path[index]; const length = Math.abs(node.x - from.x) + Math.abs(node.y - from.y);
+    return { from, to: node, length, duration: Math.max(180, Math.round(length / safeSpeed * 1000)) };
+  });
+  return { speed: safeSpeed, fps: 7, segments, duration: segments.reduce((sum, segment) => sum + segment.duration, 0) };
+}
+
+export function positionAt(plan, elapsed) {
+  let remaining = elapsed;
+  for (const segment of plan.segments) {
+    if (remaining <= segment.duration) { const linear = Math.max(0, Math.min(1, remaining / segment.duration)); const eased = linear * linear * (3 - 2 * linear); return point(segment.from.x + (segment.to.x - segment.from.x) * eased, segment.from.y + (segment.to.y - segment.from.y) * eased); }
+    remaining -= segment.duration;
+  }
+  return plan.segments.at(-1)?.to || null;
+}

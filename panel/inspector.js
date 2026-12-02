@@ -1,0 +1,18 @@
+import { OWNER_PRESETS } from "./owner-presets.js";
+import { agentIcons } from "./agent-icons.js";
+
+const esc = (value) => String(value || "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+export function closeInspector(root) { root.hidden = true; root.innerHTML = ""; }
+
+export function showBotInspector(root, bot, api, onComplete) {
+  const item = bot.needsYouItems?.[0]; const question = item?.ask?.questions?.[0]; const options = question?.options || [];
+  root.hidden = false; root.innerHTML = `<section class="inspector"><button class="close" aria-label="Close">×</button><div class="eyebrow">${bot.needsDecision ? "NEEDS YOU" : "BOT"}</div><h2 class="bot-title">${agentIcons.markup(bot.engine)}${esc(bot.name)} <small>${esc(agentIcons.source(bot.engine).label)}</small></h2><p class="activity">${esc(bot.activity || bot.specialty)}</p>${item ? `<div class="decision"><strong>#${item.number} ${esc(item.title)}</strong><p>${esc(item.ask?.context || item.doneMeans)}</p>${question?.prompt ? `<p class="question">${esc(question.prompt)}</p>` : ""}<div class="choices">${options.map((option, index) => `<button data-choice="${index}" class="${question.recommended === index ? "recommended" : ""}">${esc(option.label)}</button>`).join("")}</div><form><input aria-label="Custom response" placeholder="Reply and press Enter" maxlength="4000"/><button>Send</button></form></div>` : ""}<div class="inspector-actions"><button data-home>Open Bot Home Chat</button></div></section>`;
+  const send = async (body) => { if (!body?.trim() || !item) return; const submit = root.querySelector("form button"); submit && (submit.disabled = true); try { await api.replyDecision({ botName: bot.name, itemNumber: item.number, subject: `Owner decision: ${item.title}`, body: body.trim() }); root.querySelector(".decision").insertAdjacentHTML("beforeend", "<p class=\"sent\">Sent — returning to work.</p>"); onComplete?.(); } catch (error) { root.querySelector(".decision").insertAdjacentHTML("beforeend", `<p class=\"error\">${esc(error.message || error)}</p>`); } finally { submit && (submit.disabled = false); } };
+  root.querySelector(".close").onclick = () => closeInspector(root); root.querySelectorAll("[data-choice]").forEach((button) => { button.onclick = () => send(options[Number(button.dataset.choice)]?.label); }); root.querySelector("form")?.addEventListener("submit", (event) => { event.preventDefault(); send(root.querySelector("input").value); }); root.querySelector("[data-home]").onclick = () => api.openBotHome({ botName: bot.name }).catch((error) => { root.querySelector(".activity").textContent = error.message || error; });
+}
+
+export function showOwnerInspector(root, state, api, onComplete) {
+  root.hidden = false; root.innerHTML = `<section class="inspector owner"><button class="close" aria-label="Close">×</button><div class="eyebrow">OWNER CHAIR</div><h2>Owner avatar</h2><div class="presets">${OWNER_PRESETS.map(([id, label]) => `<button data-mode="${id}" class="${state.mode === id ? "selected" : ""}">${esc(label)}</button>`).join("")}</div><label>Optional local image path <input class="owner-path" value="${esc(state.path || "")}" placeholder="Image path on this device"/></label><p>Local image stays on this device; it is never uploaded.</p></section>`;
+  root.querySelector(".close").onclick = () => closeInspector(root); root.querySelectorAll("[data-mode]").forEach((button) => { button.onclick = async () => { const path = root.querySelector(".owner-path").value.trim(); await api.setOwner({ mode: button.dataset.mode, path }); onComplete?.(); showOwnerInspector(root, { mode: button.dataset.mode, path }, api, onComplete); }; });
+}

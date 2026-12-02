@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "marvis-bot-office",
+  "name": "Marvis Bot Office",
+  "version": "0.1.0",
+  "description": "A local Canvas office for live Orca Bots, workers, and Needs-you replies.",
+  "license": "MIT",
+  "execution": "trusted-worker",
+  "engines": { "orca": ">=1.4.259" },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "icon": "assets/icon.png",
+  "contributes": {
+    "panels": [
+      { "id": "office", "title": "Marvis Office", "icon": "bot", "ui": "html", "entry": "panel/index.html" }
+    ],
+    "commands": [
+      { "id": "marvis-bot-office.open", "title": "Marvis Office: Open" },
+      { "id": "marvis-bot-office.refresh", "title": "Marvis Office: Refresh" }
+    ],
+    "statusBarItems": [
+      {
+        "id": "marvis-bot-office-status",
+        "icon": "bot",
+        "text": "Marvis Office",
+        "tooltip": "Open Marvis Office",
+        "command": "marvis-bot-office.open"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" }
+    ],
+    "settings": [
+      {
+        "key": "refreshIntervalSeconds",
+        "title": "Refresh interval (seconds)",
+        "type": "integer",
+        "default": 25,
+        "minimum": 8,
+        "maximum": 120
+      },
+      {
+        "key": "idleSlackDelayMinutes",
+        "title": "Idle before slacking (minutes)",
+        "type": "integer",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 30
+      },
+      { "key": "enableIdleSlacking", "title": "Enable idle slacking", "type": "boolean", "default": true },
+      {
+        "key": "ownerAvatarMode",
+        "title": "Owner avatar mode",
+        "type": "string",
+        "enum": ["empty", "silhouette", "preset:marvis", "preset:exec-m", "preset:exec-f", "preset:hoodie", "preset:cat", "preset:shiba", "preset:astro", "preset:robot"],
+        "default": "preset:marvis"
+      },
+      { "key": "ownerAvatarPath", "title": "Owner local image path", "type": "string", "default": "" },
+      { "key": "language", "title": "Language", "type": "string", "enum": ["auto", "zh", "en"], "default": "auto" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "history:read" },
+    { "kind": "settings:own" }
+  ]
+}
