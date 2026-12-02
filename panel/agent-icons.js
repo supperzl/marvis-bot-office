@@ -45,9 +45,9 @@ export class AgentIconStore {
     if (!image) { image = new Image(); image.src = resource.src; this.images.set(cacheKey, image); }
     return { ...resource, image };
   }
-  async preload(engines, color = "#334155") {
+  async preload(engines, colors = ["#334155"]) {
     await this.load();
-    await Promise.all([...new Set(engines)].map((engine) => new Promise((resolve) => { const { image } = this.image(engine, color); if (!image || image.complete) resolve(); else { image.onload = resolve; image.onerror = resolve; } })));
+    await Promise.all([...new Set(engines)].flatMap((engine) => colors.map((color) => new Promise((resolve) => { const { image } = this.image(engine, color); if (!image || image.complete) resolve(); else { image.onload = resolve; image.onerror = resolve; } }))));
     return this;
   }
   draw(ctx, engine, x, y, size, { color = "#334155", surface = "#fff" } = {}) {

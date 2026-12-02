@@ -25,23 +25,29 @@ export function allocateSlots(bots, { now = Date.now(), idleSlackDelayMinutes = 
   const ordered = [...bots].sort((a, b) => priorityFor(a, now, idleSlackDelayMinutes) - priorityFor(b, now, idleSlackDelayMinutes) || String(a.id).localeCompare(String(b.id)));
   const output = {};
   let stagger = 0;
+  const occupied = new Map();
+  const place = (priority, zone, until) => {
+    const slot = occupied.get(zone) || 0;
+    occupied.set(zone, slot + 1);
+    return { priority, zone, slot, until, stagger: stagger++ * 450 };
+  };
   for (const bot of ordered) {
     const priority = priorityFor(bot, now, idleSlackDelayMinutes);
-    if (priority === 0) { output[bot.id] = { priority, zone: "decision", until: now, stagger: 0 }; continue; }
-    if (priority === 1) { output[bot.id] = { priority, zone: "desk", until: now, stagger: 0 }; continue; }
-    if (priority === 2 || !enableIdleSlacking) { output[bot.id] = { priority, zone: "standby", until: now, stagger: 0 }; continue; }
+    if (priority === 0) { output[bot.id] = place(priority, "decision", now); continue; }
+    if (priority === 1) { output[bot.id] = place(priority, "desk", now); continue; }
+    if (priority === 2 || !enableIdleSlacking) { output[bot.id] = place(priority, "standby", now); continue; }
     const old = previous[bot.id];
     const candidates = old?.until > now && free.get(old.zone) > 0 ? [old.zone] : ZONES.map((zone) => zone.id);
     const zoneId = candidates.find((id) => free.get(id) > 0);
     const idleAge = now - Number(bot.lastActivityAt || now);
     if (!zoneId) {
-      output[bot.id] = { priority, zone: idleAge > 30 * 60_000 ? "nap" : "standby", until: now + 60_000, stagger: stagger++ * 450 };
+      output[bot.id] = place(priority, idleAge > 30 * 60_000 ? "nap" : "standby", now + 60_000);
       continue;
     }
     free.set(zoneId, free.get(zoneId) - 1);
     const zone = ZONES.find((entry) => entry.id === zoneId);
     const minutes = zone.min + (hash(`${bot.id}:${zoneId}`) % Math.round((zone.max - zone.min) * 2 + 1)) / 2;
-    output[bot.id] = { priority, zone: zoneId, until: now + minutes * 60_000, stagger: stagger++ * 450 };
+    output[bot.id] = place(priority, zoneId, now + minutes * 60_000);
   }
   return output;
 }

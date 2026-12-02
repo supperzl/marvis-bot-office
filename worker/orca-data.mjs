@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const BLOCKING = new Set(["blocked", "permission", "waiting"]);
 
 export function locateOrcaBinary(env = process.env) {
-  return env.ORCA_CLI_COMMAND || "orca";
+  const bundled = "/Applications/Orca.app/Contents/Resources/bin/orca";
+  return env.ORCA_CLI_COMMAND || (process.platform === "darwin" && existsSync(bundled) ? bundled : "orca");
 }
 
 export async function runOrcaJson(orcaBin, args, timeoutMs = 9000) {

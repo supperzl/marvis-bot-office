@@ -8,9 +8,10 @@
   </head>
   <body>
     <main>
-      <header><div><strong>Marvis Office</strong><span>Local Orca bot floorplan</span></div><div id="status" aria-live="polite"></div></header>
-      <div class="office"><canvas aria-label="Marvis bot office"></canvas><div id="inspector" hidden></div></div>
+      <header><div><strong id="app-title">Marvis Office</strong><span id="app-subtitle">Local Orca bot floorplan</span></div><div id="status" aria-live="polite"></div></header>
+      <div class="office"><canvas aria-label="Marvis bot office"></canvas><div id="empty-state" hidden></div></div>
     </main>
+    <div id="inspector" hidden></div>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

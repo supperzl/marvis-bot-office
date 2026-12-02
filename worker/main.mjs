@@ -43,6 +43,7 @@ export default function activate(orca) {
       idleSlackDelayMinutes: Math.max(0, Math.min(30, Number(await get("idleSlackDelayMinutes", 2)) || 0)),
       enableIdleSlacking: (await get("enableIdleSlacking", true)) !== false,
       ownerAvatarMode: OWNER_MODES.has(await get("ownerAvatarMode", "preset:marvis")) ? await get("ownerAvatarMode", "preset:marvis") : "preset:marvis",
+      ownerAvatarPath: String(await get("ownerAvatarPath", "") || ""),
       language: await get("language", "auto"),
     };
   }
@@ -118,6 +119,11 @@ export default function activate(orca) {
     if (bytes.length > 1024 * 1024) throw new Error("owner image must be 1 MB or smaller");
     return { image: `data:${mime};base64,${bytes.toString("base64")}` };
   });
+
+  orca.panels.handle("office.getOwnerState", async () => ({
+    mode: String(await orca.settings.get("ownerAvatarMode").catch(() => "preset:marvis") || "preset:marvis"),
+    path: String(await orca.settings.get("ownerAvatarPath").catch(() => "") || ""),
+  }));
 
   orca.commands.register("marvis-bot-office.open", async () => {
     const child = spawn(orcaBin, ["plugin", "open", "supperzl.marvis-bot-office", "--panel", "office"], { detached: true, stdio: "ignore" });
