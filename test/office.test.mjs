@@ -26,6 +26,7 @@ import {
   WALK_SPEED,
   WALK_SPEED_MAX,
   WALK_SPEED_MIN,
+  walkDirectionFor,
 } from "../panel/pathfinding.js";
 import { resolveAgentIcon } from "../panel/agent-icons.js";
 import { contrastRatio, parseCssRgb, rgbFromCss, themeFromColors } from "../panel/theme.js";
@@ -52,7 +53,7 @@ import {
   stepActor,
 } from "../panel/renderer.js";
 import { applyPanelSnapshot, panelEmptyState } from "../panel/snapshot-policy.js";
-import { tintedSheetKey } from "../panel/sprites.js";
+import { SpriteAtlas, tintedSheetKey } from "../panel/sprites.js";
 import { OWNER_PRESETS } from "../panel/owner-presets.js";
 
 test("snapshot parsing prioritizes Needs-you and preserves item context", () => {
@@ -584,5 +585,120 @@ test("wide hallway spine routes top-row desks straight up to decision without de
       const route = shortestPath(graph, bottomDesk.id, target);
       assert.ok(route && isOrthogonalPath(route) && !hitsSolidWall(graph, route));
     }
+  }
+});
+
+test("four-direction walk selection picks walk_up, walk_down, and left/right walk without stale vertical inference", () => {
+  assert.deepEqual(walkDirectionFor(0, -40, 1), { state: "walk_up", facing: 1 });
+  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk_up", facing: 1 });
+  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk_down", facing: 1 });
+  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk_down", facing: 1 });
+  assert.deepEqual(walkDirectionFor(-40, 0, -1), { state: "walk", facing: 1 });
+  assert.deepEqual(walkDirectionFor(-20, 20, -1), { state: "walk", facing: 1 });
+  assert.deepEqual(walkDirectionFor(40, 0, 1), { state: "walk", facing: -1 });
+  assert.deepEqual(walkDirectionFor(20, -20, 1), { state: "walk", facing: -1 });
+  assert.deepEqual(walkDirectionFor(0.2, -0.3, -1), { state: "walk", facing: -1 });
+  assert.deepEqual(walkDirectionFor(0, 0, 1), { state: "walk", facing: 1 });
+
+  const plan = travelPlan([
+    { x: 0, y: 0 },
+    { x: 80, y: 0 },
+    { x: 80, y: 60 },
+    { x: 10, y: 60 },
+    { x: 10, y: 10 },
+  ]);
+  const [segRight, segDown, segLeft, segUp] = plan.segments;
+  const actor = { x: 0, y: 0, facing: 1, target: "desk:0", zone: "desk", plan, beganAt: 100 };
+
+  const tRight = 100 + segRight.duration * 0.5;
+  stepActor(actor, tRight);
+  const pRight = resolveActorPose({ actor, zone: "desk", walking: true, now: tRight });
+  assert.equal(pRight.state, "walk");
+  assert.equal(pRight.facing, -1);
+
+  const tDown = 100 + segRight.duration + segDown.duration * 0.5;
+  stepActor(actor, tDown);
+  const pDown = resolveActorPose({ actor, zone: "desk", walking: true, now: tDown });
+  assert.equal(pDown.state, "walk_down");
+  assert.equal(pDown.facing, 1);
+
+  const tLeft = 100 + segRight.duration + segDown.duration + segLeft.duration * 0.5;
+  stepActor(actor, tLeft);
+  const pLeft = resolveActorPose({ actor, zone: "desk", walking: true, now: tLeft });
+  assert.equal(pLeft.state, "walk");
+  assert.equal(pLeft.facing, 1);
+
+  const tUp = 100 + segRight.duration + segDown.duration + segLeft.duration + segUp.duration * 0.5;
+  stepActor(actor, tUp);
+  const pUp = resolveActorPose({ actor, zone: "desk", walking: true, now: tUp });
+  assert.equal(pUp.state, "walk_up");
+  assert.equal(pUp.facing, 1);
+
+  const endpointPose = resolveActorPose({ actor, zone: "desk", walking: true, now: 100 + plan.duration });
+  assert.equal(endpointPose.state, "walk_up");
+  assert.equal(endpointPose.facing, 1);
+
+  stepActor(actor, 100 + plan.duration);
+  assert.equal(actor.plan, null);
+  assert.equal(actor.moveDx, 0);
+  assert.equal(actor.moveDy, 0);
+  const waitPose = resolveActorPose({ bot: { needsDecision: true }, actor, zone: "decision", walking: false, now: 5000 });
+  assert.equal(waitPose.state, "walk");
+  assert.equal(waitPose.frame, 0);
+  const coffeeIdle = resolveActorPose({ actor, zone: "coffee", walking: false, now: 5000 });
+  assert.deepEqual(coffeeIdle, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+});
+
+test("atlas contains six walk_up and six walk_down frames compatible with SpriteAtlas bottom-center drawing", () => {
+  const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
+  for (const animKey of ["walk_up", "walk_down"]) {
+    const anim = atlasData.anims[animKey];
+    assert.ok(anim, `${animKey} missing from atlas.anims`);
+    assert.equal(anim.n, 6);
+    assert.ok(anim.cw > 0 && anim.ch > 0);
+    for (let i = 0; i < 6; i += 1) {
+      const rect = atlasData.chars[`${animKey}_${i}`];
+      assert.ok(Array.isArray(rect) && rect.length === 4, `${animKey}_${i} missing from atlas.chars`);
+      assert.equal(rect[2], anim.cw);
+      assert.equal(rect[3], anim.ch);
+    }
+  }
+
+  const prevImage = globalThis.Image;
+  globalThis.Image = class MockImage {
+    constructor() { this.complete = true; this.naturalWidth = 1080; this.naturalHeight = 359; }
+  };
+  try {
+    const atlas = new SpriteAtlas();
+    atlas.meta = atlasData;
+    const drawCalls = [];
+    const mockCtx = {
+      save() {},
+      restore() {},
+      translate() {},
+      scale() {},
+      drawImage(_img, sx, sy, sw, sh, dx, dy, dw, dh) {
+        drawCalls.push({ sx, sy, sw, sh, dx, dy, dw, dh });
+      },
+    };
+    const scale = 0.57;
+    for (const animKey of ["walk_up", "walk_down"]) {
+      for (let frame = 0; frame < 6; frame += 1) {
+        const expected = atlasData.chars[`${animKey}_${frame}`];
+        const drawn = atlas.tintedCharacter(mockCtx, "#e53935", false, animKey, 200, 300, scale, frame, 1);
+        const call = drawCalls.at(-1);
+        assert.equal(call.sx, expected[0]);
+        assert.equal(call.sy, expected[1]);
+        assert.equal(call.sw, expected[2]);
+        assert.equal(call.sh, expected[3]);
+        assert.ok(Math.abs(call.dx - (-expected[2] * scale / 2)) < 1e-6);
+        assert.ok(Math.abs(call.dy - (-expected[3] * scale)) < 1e-6);
+        assert.ok(Math.abs(drawn.width - expected[2] * scale) < 1e-6);
+        assert.ok(Math.abs(drawn.height - expected[3] * scale) < 1e-6);
+      }
+    }
+  } finally {
+    if (prevImage === undefined) delete globalThis.Image;
+    else globalThis.Image = prevImage;
   }
 });

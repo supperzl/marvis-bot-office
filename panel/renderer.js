@@ -1,5 +1,5 @@
 import { createOfficeLayout, roomSlotPoint } from "./layout.js";
-import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED } from "./pathfinding.js";
+import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, walkDirectionFor } from "./pathfinding.js";
 import { readTheme } from "./theme.js";
 import { SpriteAtlas } from "./sprites.js";
 import { drawOwner } from "./owner-presets.js";
@@ -212,12 +212,26 @@ export function decisionWaitFacing(actorX, ownerCenterX) {
   return actorX < ownerCenterX - 6 ? -1 : 1;
 }
 
-export function resolveActorPose({ bot = {}, actor = {}, zone = "desk", seated = false, walking = false, now = 0, ownerCenterX = null } = {}) {
+export function resolveActorPose({ bot = {}, actor = {}, zone = "desk", seated = false, walking = false, now = 0, ownerCenterX = null, dx = null, dy = null } = {}) {
   const timeMs = Number(now || 0);
   if (walking) {
-    const elapsedSeconds = actor?.plan ? Math.max(0, timeMs - Number(actor.beganAt || 0)) / 1000 : timeMs / 1000;
+    const elapsedMs = actor?.plan ? Math.max(0, timeMs - Number(actor.beganAt || 0)) : timeMs;
     const walkFps = actor?.plan?.fps || ANIMATION_FPS.walk;
-    return { state: "walk", frame: elapsedSeconds * walkFps, bobY: 0, facing: actor?.facing === -1 ? -1 : 1 };
+    let vx = 0;
+    let vy = 0;
+    if (Number.isFinite(dx) || Number.isFinite(dy)) {
+      vx = Number(dx || 0);
+      vy = Number(dy || 0);
+    } else if (actor?.plan?.segments?.length) {
+      const current = positionAt(actor.plan, elapsedMs);
+      vx = current?.dx || 0;
+      vy = current?.dy || 0;
+    } else if (Number.isFinite(actor?.moveDx) || Number.isFinite(actor?.moveDy)) {
+      vx = Number(actor.moveDx || 0);
+      vy = Number(actor.moveDy || 0);
+    }
+    const motion = walkDirectionFor(vx, vy, actor?.facing);
+    return { state: motion.state, frame: (elapsedMs / 1000) * walkFps, bobY: 0, facing: motion.facing };
   }
   if (!seated && (bot.needsDecision || zone === "decision")) {
     return {
@@ -249,6 +263,8 @@ export function stepActor(actor, now) {
   if (current) {
     actor.x = current.x;
     actor.y = current.y;
+    actor.moveDx = current.dx;
+    actor.moveDy = current.dy;
     actor.facing = facingForDelta(current.dx, actor.facing);
   }
   if (elapsed >= actor.plan.duration) {
@@ -258,6 +274,8 @@ export function stepActor(actor, now) {
       actor.y = end.y;
     }
     actor.plan = null;
+    actor.moveDx = 0;
+    actor.moveDy = 0;
     actor.node = actor.target;
     actor.originTarget = actor.target;
     actor.originZone = actor.zone || "desk";
@@ -316,7 +334,7 @@ export class OfficeRenderer {
       const dest = slot ? { x: Math.round(slot.x), y: Math.round(slot.y) } : { x: Math.round(desk.x), y: Math.round(desk.y) };
       const destId = `${target}:${zone}:${assignment.slot || 0}`;
       const actor = this.actors.get(bot.id) || {
-        x: dest.x, y: dest.y, target, zone, destId, node: target, originTarget: target, originZone: zone, plan: null, beganAt: 0, facing: 1,
+        x: dest.x, y: dest.y, target, zone, destId, node: target, originTarget: target, originZone: zone, plan: null, beganAt: 0, facing: 1, moveDx: 0, moveDy: 0,
       };
       if (actor.destId !== destId) {
         if (!actor.plan) { actor.originTarget = actor.target; actor.originZone = actor.zone || "desk"; }
@@ -330,10 +348,10 @@ export class OfficeRenderer {
         actor.zone = zone;
         actor.destId = destId;
         if (!actor.plan) {
-          actor.x = dest.x; actor.y = dest.y; actor.node = target; actor.originTarget = target; actor.originZone = zone;
+          actor.x = dest.x; actor.y = dest.y; actor.moveDx = 0; actor.moveDy = 0; actor.node = target; actor.originTarget = target; actor.originZone = zone;
         }
       } else if (!actor.plan) {
-        actor.x = dest.x; actor.y = dest.y; actor.node = target; actor.originTarget = target; actor.originZone = zone;
+        actor.x = dest.x; actor.y = dest.y; actor.moveDx = 0; actor.moveDy = 0; actor.node = target; actor.originTarget = target; actor.originZone = zone;
       } else if (resized && actor.plan) {
         const fromNode = this.nearestNode(actor.x, actor.y) || desk.id;
         const path = routeToPoint(this.graph, actor, fromNode, target, dest);
@@ -341,7 +359,7 @@ export class OfficeRenderer {
         actor.plan = plan?.segments?.length ? plan : null;
         actor.beganAt = Math.max(now, actor.beganAt);
         if (!actor.plan) {
-          actor.x = dest.x; actor.y = dest.y; actor.node = target; actor.originTarget = target; actor.originZone = zone;
+          actor.x = dest.x; actor.y = dest.y; actor.moveDx = 0; actor.moveDy = 0; actor.node = target; actor.originTarget = target; actor.originZone = zone;
         }
       }
       this.actors.set(bot.id, actor);

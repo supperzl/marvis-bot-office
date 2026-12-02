@@ -225,6 +225,16 @@ export function facingForDelta(dx, previousFacing = 1) {
   return fallback;
 }
 
+export function walkDirectionFor(dx = 0, dy = 0, previousFacing = 1) {
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (ady > adx && dy < -0.5) return { state: "walk_up", facing: 1 };
+  if (ady > adx && dy > 0.5) return { state: "walk_down", facing: 1 };
+  if (adx >= ady && dx < -0.5) return { state: "walk", facing: 1 };
+  if (adx >= ady && dx > 0.5) return { state: "walk", facing: -1 };
+  return { state: "walk", facing: previousFacing === -1 ? -1 : 1 };
+}
+
 function directionFor(segment) {
   const dx = segment.to.x - segment.from.x;
   const dy = segment.to.y - segment.from.y;
