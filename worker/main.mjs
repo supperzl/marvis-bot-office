@@ -13,6 +13,32 @@ export function buildDecisionArgs({ botName, itemNumber, subject, body }) {
   return args;
 }
 
+export function mergeRefreshSnapshot(previous, candidate) {
+  if (!candidate) return previous || null;
+  const hasPriorBots = Boolean(previous?.bots?.length);
+  const candidateBots = Array.isArray(candidate.bots) ? candidate.bots : [];
+  const candidateErrors = Array.isArray(candidate.errors) ? candidate.errors : [];
+  const failedEmpty = candidate.botListOk === false || (candidateErrors.length > 0 && candidateBots.length === 0);
+  if (failedEmpty && hasPriorBots) {
+    return {
+      ...previous,
+      updatedAt: candidate.updatedAt || previous.updatedAt,
+      settings: candidate.settings || previous.settings,
+      botListOk: true,
+      stale: true,
+      refreshError: candidateErrors[0] || "refresh failed",
+      errors: candidateErrors,
+    };
+  }
+  return {
+    ...candidate,
+    bots: candidateBots,
+    botListOk: candidate.botListOk !== false,
+    stale: false,
+    refreshError: candidateErrors[0] || "",
+  };
+}
+
 function status(summary = {}) {
   const decisions = Number(summary.decisionCount || 0);
   const working = Number(summary.workingBots || 0);
@@ -51,16 +77,21 @@ export default function activate(orca) {
   async function refresh(broadcast = true, force = false) {
     if (refreshing) return refreshing;
     refreshing = (async () => {
-      const snapshot = await collectOfficeSnapshot(orcaBin);
-      snapshot.settings = await settings();
-      latest = snapshot;
-      const nextHash = snapshotHash(snapshot);
+      const candidate = await collectOfficeSnapshot(orcaBin);
+      candidate.settings = await settings();
+      const priorCount = latest?.bots?.length || 0;
+      const merged = mergeRefreshSnapshot(latest, candidate);
+      if (merged?.stale && priorCount > 0) {
+        orca.log?.(`marvis office transient refresh failure (retained ${priorCount} bots): ${merged.refreshError}`);
+      }
+      latest = merged;
+      const nextHash = snapshotHash(merged);
       if (force || nextHash !== latestHash) {
         latestHash = nextHash;
-        await orca.host?.call?.("statusBar.update", status(snapshot.summary)).catch(() => {});
-        if (broadcast) orca.panels?.post?.("office.snapshot", snapshot);
+        await orca.host?.call?.("statusBar.update", status(merged.summary)).catch(() => {});
+        if (broadcast) orca.panels?.post?.("office.snapshot", merged);
       }
-      return snapshot;
+      return merged;
     })().catch((error) => {
       orca.log?.(`marvis office refresh failed: ${error?.message || error}`);
       return latest;
@@ -79,7 +110,10 @@ export default function activate(orca) {
     pollTimer = setInterval(() => { void refresh(true, false); }, interval);
   }
 
-  orca.panels.handle("office.getSnapshot", async ({ force = false } = {}) => latest && !force ? latest : refresh(false, Boolean(force)));
+  orca.panels.handle("office.getSnapshot", async (input) => {
+    const force = Boolean(input?.force);
+    return latest && !force ? latest : refresh(false, force);
+  });
   orca.panels.handle("office.refresh", async () => refresh(true, true));
 
   orca.panels.handle("office.replyDecision", async (input = {}) => {

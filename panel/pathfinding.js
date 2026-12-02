@@ -71,7 +71,6 @@ function addWide(layout, graph) {
     door_smoking: point(smoking.x + smoking.w - 42, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 42, smoking.y + 42),
     door_restroom: point(restroom.x + restroom.w, h.bot), restroom_hub: point(restroom.x + restroom.w - 44, h.bot),
   });
-  addEdge(graph, "hall_top", "hall_mid"); addEdge(graph, "hall_mid", "hall_bot");
   addEdge(graph, "hall_top", "door_decision"); addEdge(graph, "door_decision", "decision_hub");
   addEdge(graph, "hall_mid", "door_lounge"); addEdge(graph, "door_lounge", "lounge_hub");
   addEdge(graph, "lounge_hub", "coffee", [point(graph.nodes.lounge_hub.x, graph.nodes.coffee.y)]);
@@ -79,7 +78,20 @@ function addWide(layout, graph) {
   addEdge(graph, "lounge_hub", "door_smoking", [point(graph.nodes.door_smoking.x, graph.nodes.lounge_hub.y)]);
   addEdge(graph, "door_smoking", "smoking_hub");
   addEdge(graph, "hall_bot", "door_restroom"); addEdge(graph, "door_restroom", "restroom_hub");
-  if (extra) { graph.nodes.door_extra = point(extra.x + extra.w, extra.y + 60); graph.nodes.extra_hub = point(extra.x + extra.w - 46, extra.y + 60); addEdge(graph, "hall_bot", "door_extra", [point(h.x, graph.nodes.door_extra.y)]); addEdge(graph, "door_extra", "extra_hub"); }
+
+  const spineEntries = [
+    { name: "hall_top", y: graph.nodes.hall_top.y, priority: 0 },
+    { name: "hall_mid", y: graph.nodes.hall_mid.y, priority: 0 },
+    { name: "hall_bot", y: graph.nodes.hall_bot.y, priority: 0 },
+  ];
+  if (extra) {
+    graph.nodes.hall_extra = point(h.x, extra.y + 60);
+    graph.nodes.door_extra = point(extra.x + extra.w, extra.y + 60);
+    graph.nodes.extra_hub = point(extra.x + extra.w - 46, extra.y + 60);
+    addEdge(graph, "hall_extra", "door_extra");
+    addEdge(graph, "door_extra", "extra_hub");
+    spineEntries.push({ name: "hall_extra", y: graph.nodes.hall_extra.y, priority: 0 });
+  }
   for (const desk of layout.desks) {
     graph.nodes[desk.id] = point(desk.x, desk.y);
     graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y);
@@ -88,7 +100,17 @@ function addWide(layout, graph) {
     addEdge(graph, desk.id, `${desk.id}:front`);
     addEdge(graph, `${desk.id}:front`, `${desk.id}:side`);
     addEdge(graph, `${desk.id}:side`, `${desk.id}:hall`);
-    addEdge(graph, `${desk.id}:hall`, "hall_mid");
+    spineEntries.push({ name: `${desk.id}:hall`, y: graph.nodes[`${desk.id}:hall`].y, priority: 1 });
+  }
+  spineEntries.sort((a, b) => (a.y - b.y) || (a.priority - b.priority) || a.name.localeCompare(b.name));
+  let anchor = null;
+  for (const entry of spineEntries) {
+    if (anchor && anchor.y === entry.y) {
+      addEdge(graph, entry.name, anchor.name);
+      continue;
+    }
+    if (anchor) addEdge(graph, anchor.name, entry.name);
+    anchor = entry;
   }
   graph.forbidden = [restroom];
 }
@@ -140,7 +162,8 @@ export function shortestPath(graph, from, to) {
   if (!distances.has(to)) return null;
   const parts = []; let cursor = to;
   while (cursor !== from) { const step = prev.get(cursor); if (!step) return null; parts.unshift(step.edge.path); cursor = step.from; }
-  return parts.flatMap((part, index) => index ? part.slice(1) : part);
+  const flat = parts.flatMap((part, index) => (index ? part.slice(1) : part));
+  return flat.filter((step, index) => index === 0 || key(step) !== key(flat[index - 1]));
 }
 
 function appendOrthogonal(points, next, horizontalFirst = false) {

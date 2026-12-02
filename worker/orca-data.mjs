@@ -5,6 +5,42 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const BLOCKING = new Set(["blocked", "permission", "waiting"]);
+export const PRIMARY_BOT_NAME = "个人助理";
+export const BOT_LIST_TIMEOUT_MS = 12_000;
+export const BOT_LIST_RETRY_DELAY_MS = 400;
+
+export function isPrimaryBot(bot) {
+  return Boolean(bot?.isBoss) || String(bot?.name || "").trim() === PRIMARY_BOT_NAME;
+}
+
+export function stableBotCompare(a, b) {
+  const primaryDelta = (isPrimaryBot(a) ? 0 : 1) - (isPrimaryBot(b) ? 0 : 1);
+  if (primaryDelta !== 0) return primaryDelta;
+  const aKey = String(a?.id || "").trim() || String(a?.name || "").trim();
+  const bKey = String(b?.id || "").trim() || String(b?.name || "").trim();
+  const byKey = aKey.localeCompare(bKey, "en");
+  if (byKey !== 0) return byKey;
+  return String(a?.name || "").localeCompare(String(b?.name || ""), "zh-Hans-CN");
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function fetchBotList(runner, { timeoutMs = BOT_LIST_TIMEOUT_MS, retryDelayMs = BOT_LIST_RETRY_DELAY_MS, sleep = defaultSleep } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const result = await runner(["bot", "list"], timeoutMs);
+      if (!result || !Array.isArray(result.bots)) throw new Error("invalid bot list response");
+      return { ok: true, bots: result.bots, error: null, attempts: attempt + 1 };
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) await sleep(retryDelayMs);
+    }
+  }
+  return { ok: false, bots: [], error: cleanText(lastError?.message || lastError || "bot list failed", 160), attempts: 2 };
+}
 
 export function locateOrcaBinary(env = process.env) {
   const bundled = "/Applications/Orca.app/Contents/Resources/bin/orca";
@@ -71,7 +107,7 @@ export function parseAskFromEvents(events, itemQuestion) {
   return normalizeAsk(null, "", null);
 }
 
-async function itemContext(orcaBin, item) {
+async function itemContext(orcaBin, item, runner = (args, timeoutMs) => runOrcaJson(orcaBin, args, timeoutMs)) {
   let cursor = null;
   const events = [];
   let itemMeta = item;
@@ -79,7 +115,7 @@ async function itemContext(orcaBin, item) {
   for (let page = 0; page < 6; page += 1) {
     const args = ["bot", "item", "show", String(item.number)];
     if (cursor) args.push("--after", cursor);
-    const detail = await runOrcaJson(orcaBin, args, 6500);
+    const detail = await runner(args, 6500);
     itemMeta = detail?.item || itemMeta;
     events.push(...(Array.isArray(detail?.events) ? detail.events : []));
     if ((targetId && events.some((event) => event?.id === targetId)) || !detail?.nextCursor) break;
@@ -88,9 +124,8 @@ async function itemContext(orcaBin, item) {
   return parseAskFromEvents(events, itemMeta?.question || item?.question);
 }
 
-export async function loadNeedsYouItems(orcaBin, botName) {
-  const result = await runOrcaJson(
-    orcaBin,
+export async function loadNeedsYouItems(orcaBin, botName, runner = (args, timeoutMs) => runOrcaJson(orcaBin, args, timeoutMs)) {
+  const result = await runner(
     ["bot", "item", "list", "--bot", botName, "--status", "needs-you", "--limit", "15"],
     7000,
   );
@@ -100,7 +135,7 @@ export async function loadNeedsYouItems(orcaBin, botName) {
     title: cleanText(item.title || `#${item.number}`, 160),
     doneMeans: cleanText(item.doneMeans, 360),
     updatedAt: Number(item.updatedAt || item.lastActivityAt || 0) || null,
-    ask: await itemContext(orcaBin, item).catch(() => normalizeAsk(null, item.question?.text || item.description || "", item.question?.eventId)),
+    ask: await itemContext(orcaBin, item, runner).catch(() => normalizeAsk(null, item.question?.text || item.description || "", item.question?.eventId)),
   })));
 }
 
@@ -132,7 +167,7 @@ function workerFrom(worktree) {
   };
 }
 
-export function buildOfficeSnapshot(rawBots = [], rawWorktrees = [], needsByBot = new Map(), now = Date.now()) {
+export function buildOfficeSnapshot(rawBots = [], rawWorktrees = [], needsByBot = new Map(), now = Date.now(), { botListOk = true } = {}) {
   const homes = new Map();
   const workers = new Map();
   for (const worktree of rawWorktrees || []) {
@@ -157,6 +192,7 @@ export function buildOfficeSnapshot(rawBots = [], rawWorktrees = [], needsByBot 
       name: cleanText(raw.name || "Bot", 70),
       engine: cleanText(raw.agent || "agent", 36),
       specialty: cleanText(raw.specialty || "", 180),
+      isBoss: isPrimaryBot(raw),
       worktreeId: home?.worktreeId || null,
       state,
       needsDecision,
@@ -167,33 +203,41 @@ export function buildOfficeSnapshot(rawBots = [], rawWorktrees = [], needsByBot 
       workingWorkers,
       lastActivityAt: Math.max(Number(home?.lastActivityAt || 0), Number(botWorkers[0]?.lastActivityAt || 0)) || null,
     };
-  }).sort((a, b) => Number(b.needsDecision) - Number(a.needsDecision) || Number(b.state === "working") - Number(a.state === "working"));
+  }).sort(stableBotCompare);
   const summary = {
     totalBots: bots.length,
     workingBots: bots.filter((bot) => bot.state === "working" || bot.workingWorkers > 0).length,
     decisionCount: bots.reduce((total, bot) => total + bot.decisionCount, 0),
     idleBots: bots.filter((bot) => !bot.needsDecision && bot.state !== "working" && !bot.workingWorkers).length,
   };
-  return { updatedAt: now, bots, summary, decisionList: bots.filter((bot) => bot.needsDecision) };
+  const decisionList = bots
+    .filter((bot) => bot.needsDecision)
+    .sort((a, b) => (b.decisionCount - a.decisionCount) || stableBotCompare(a, b));
+  return { updatedAt: now, botListOk: Boolean(botListOk), bots, summary, decisionList };
 }
 
-export async function collectOfficeSnapshot(orcaBin) {
+export async function collectOfficeSnapshot(orcaBin, runner = (args, timeoutMs) => runOrcaJson(orcaBin, args, timeoutMs), options = {}) {
   const errors = [];
-  const [botResult, worktreeResult] = await Promise.all([
-    runOrcaJson(orcaBin, ["bot", "list"]).catch((error) => { errors.push(`bots: ${cleanText(error?.message, 160)}`); return { bots: [] }; }),
-    runOrcaJson(orcaBin, ["worktree", "ps", "--since", "7d"]).catch((error) => { errors.push(`worktrees: ${cleanText(error?.message, 160)}`); return { worktrees: [] }; }),
+  const [botList, worktreeResult] = await Promise.all([
+    fetchBotList(runner, options),
+    runner(["worktree", "ps", "--since", "7d"], 9000).catch((error) => { errors.push(`worktrees: ${cleanText(error?.message, 160)}`); return { worktrees: [] }; }),
   ]);
-  const rawBots = Array.isArray(botResult?.bots) ? botResult.bots : [];
+  if (!botList.ok) errors.push(`bots: ${botList.error}`);
+  const rawBots = botList.ok ? botList.bots : [];
   const needsByBot = new Map();
-  await Promise.all(rawBots.map(async (bot) => {
-    try { needsByBot.set(bot.name, await loadNeedsYouItems(orcaBin, bot.name)); }
-    catch (error) { errors.push(`needs-you ${bot.name}: ${cleanText(error?.message, 120)}`); needsByBot.set(bot.name, []); }
-  }));
-  return { ...buildOfficeSnapshot(rawBots, worktreeResult?.worktrees || [], needsByBot), errors };
+  if (botList.ok && rawBots.length > 0) {
+    await Promise.all(rawBots.map(async (bot) => {
+      try { needsByBot.set(bot.name, await loadNeedsYouItems(orcaBin, bot.name, runner)); }
+      catch (error) { errors.push(`needs-you ${bot.name}: ${cleanText(error?.message, 120)}`); needsByBot.set(bot.name, []); }
+    }));
+  }
+  return { ...buildOfficeSnapshot(rawBots, worktreeResult?.worktrees || [], needsByBot, Date.now(), { botListOk: botList.ok }), botListOk: botList.ok, errors };
 }
 
 export function snapshotHash(snapshot) {
   return createHash("sha1").update(JSON.stringify({
+    botListOk: snapshot?.botListOk !== false,
+    stale: Boolean(snapshot?.stale),
     summary: snapshot?.summary,
     bots: (snapshot?.bots || []).map((bot) => [bot.id, bot.state, bot.decisionCount, bot.lastActivityAt, bot.workers?.map((worker) => [worker.worktreeId, worker.state, worker.lastActivityAt])]),
   })).digest("hex");

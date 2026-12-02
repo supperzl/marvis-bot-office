@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildOfficeSnapshot, parseAskFromEvents } from "../worker/orca-data.mjs";
-import { buildDecisionArgs } from "../worker/main.mjs";
+import {
+  BOT_LIST_RETRY_DELAY_MS,
+  BOT_LIST_TIMEOUT_MS,
+  buildOfficeSnapshot,
+  collectOfficeSnapshot,
+  fetchBotList,
+  parseAskFromEvents,
+} from "../worker/orca-data.mjs";
+import { buildDecisionArgs, mergeRefreshSnapshot } from "../worker/main.mjs";
 import { createOfficeLayout, DESK_GRID_CONFIG, roomSlotPoint } from "../panel/layout.js";
 import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import {
@@ -25,20 +32,26 @@ import { contrastRatio, parseCssRgb, rgbFromCss, themeFromColors } from "../pane
 import { readFileSync } from "node:fs";
 import {
   ANIMATION_FPS,
+  assignBotStations,
+  CHAIR_ICON_FACTORS,
+  chairIconPosition,
   DECISION_BOB,
   decisionWaitFacing,
   DEFAULT_SCARVES,
   DESK_SEAT_RENDER,
   hitTargets,
   isActivelyWalking,
+  isBoss,
   isSeatedAtDesk,
   OCCUPIED_STATION_RENDER_PLAN,
+  orderBotsStably,
   RENDER_PROP_PLAN,
   REQUIRED_PROP_KEYS,
   resolveActorPose,
   scarfFor,
   stepActor,
 } from "../panel/renderer.js";
+import { applyPanelSnapshot, panelEmptyState } from "../panel/snapshot-policy.js";
 import { tintedSheetKey } from "../panel/sprites.js";
 import { OWNER_PRESETS } from "../panel/owner-presets.js";
 
@@ -394,4 +407,182 @@ test("default scarf sequence is unique before cycling and uses distinct tint cac
 
 test("owner selector retains all ten furnished decision-room presets", () => {
   assert.deepEqual(OWNER_PRESETS.map(([id]) => id), ["empty", "silhouette", "preset:marvis", "preset:exec-m", "preset:exec-f", "preset:hoodie", "preset:cat", "preset:shiba", "preset:astro", "preset:robot"]);
+});
+
+test("boss chair emblem centers on leather backrest above wheels and clear of scarf", () => {
+  assert.deepEqual(CHAIR_ICON_FACTORS, { boss: .39, standard: .47 });
+  const atlas = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
+  const bossScale = .42;
+  const bossDeskH = atlas.props.desk_boss[3] * bossScale;
+  const bossChairH = atlas.props.chair_boss[3] * bossScale;
+  const bossChairTop = -bossDeskH / 2 + bossDeskH * .56;
+  const bossPos = chairIconPosition({ scale: bossScale, chairSize: { h: bossChairH }, chairTop: bossChairTop }, true);
+
+  assert.equal(bossPos.factor, .39);
+  assert.ok(bossPos.y < bossChairTop + bossChairH * .45, "boss emblem center must sit on backrest, not lower seat/base");
+  assert.ok(bossPos.y - bossPos.size / 2 > bossChairTop, "boss emblem top must stay clear of visible scarf/head");
+  assert.ok(bossPos.y + bossPos.size / 2 < bossChairTop + bossChairH * .62, "boss emblem bottom must clear lower stem/wheel zone");
+
+  const stdScale = .44;
+  const stdDeskH = atlas.props.desk[3] * stdScale;
+  const stdChairH = atlas.props.chair[3] * stdScale;
+  const stdChairTop = -stdDeskH / 2 + stdDeskH * .48;
+  const stdPos = chairIconPosition({ scale: stdScale, chairSize: { h: stdChairH }, chairTop: stdChairTop }, false);
+  assert.equal(stdPos.factor, .47);
+  assert.ok(stdPos.y - stdPos.size / 2 > stdChairTop);
+  assert.ok(stdPos.y + stdPos.size / 2 < stdChairTop + stdChairH * .72);
+});
+
+test("bot ordering, boss chair, station index, and scarf color remain invariant across working and Needs-you states", () => {
+  const rawBots = [
+    { id: "ed472a9e", name: "软件开发", agent: "codex", specialty: "Build" },
+    { id: "de9a870c", name: "个人助理", agent: "antigravity", specialty: "Primary" },
+    { id: "1c33ffc8", name: "运维部署", agent: "codex", specialty: "Ops" },
+    { id: "b1fba282", name: "需求调研", agent: "antigravity", specialty: "Spec" },
+    { id: "caa5a34b", name: "Bots Creator", agent: "antigravity", specialty: "HR" },
+    { id: "7d46681a", name: "前端设计", agent: "antigravity", specialty: "UI" },
+  ];
+  const idleSnap = buildOfficeSnapshot(rawBots, [], new Map(), 1000);
+  const workingSnap = buildOfficeSnapshot(
+    rawBots,
+    [{ bot: "软件开发", botHome: true, worktreeId: "wt-dev", status: "working", agents: [{ state: "working" }] }],
+    new Map(),
+    2000,
+  );
+  const needsSnap = buildOfficeSnapshot(
+    rawBots,
+    [{ bot: "运维部署", botHome: true, worktreeId: "wt-ops", status: "working", agents: [{ state: "working" }] }],
+    new Map([["软件开发", [{ number: 12, title: "Approve", ask: { context: "Go?", questions: [] } }]]]),
+    3000,
+  );
+  const scrambledSnap = buildOfficeSnapshot(
+    [...rawBots].reverse(),
+    [{ bot: "运维部署", botHome: true, worktreeId: "wt-ops", status: "working", agents: [{ state: "working" }] }],
+    new Map([["软件开发", [{ number: 12, title: "Approve", ask: { context: "Go?", questions: [] } }]]]),
+    4000,
+  );
+
+  const baselineIds = idleSnap.bots.map((b) => b.id);
+  assert.equal(idleSnap.bots[0].name, "个人助理");
+  assert.equal(idleSnap.bots[0].isBoss, true);
+  assert.deepEqual(workingSnap.bots.map((b) => b.id), baselineIds);
+  assert.deepEqual(needsSnap.bots.map((b) => b.id), baselineIds);
+  assert.deepEqual(scrambledSnap.bots.map((b) => b.id), baselineIds);
+  assert.equal(needsSnap.decisionList[0].name, "软件开发");
+  assert.equal(needsSnap.bots[0].name, "个人助理");
+
+  const mapOf = (bots) => Object.fromEntries(assignBotStations(bots).map((entry) => [entry.id, entry]));
+  const baseStations = mapOf(idleSnap.bots);
+  for (const variant of [workingSnap.bots, needsSnap.bots, scrambledSnap.bots, orderBotsStably([...rawBots].reverse())]) {
+    const stations = mapOf(variant);
+    for (const id of baselineIds) {
+      assert.deepEqual(stations[id], baseStations[id]);
+    }
+    const devIndex = variant.findIndex((entry) => entry.name === "软件开发");
+    assert.equal(isBoss(variant[devIndex], devIndex, variant), false);
+    assert.equal(isBoss(variant[0], 0, variant), true);
+  }
+
+  const noIdOrderA = orderBotsStably([{ name: "Beta" }, { name: "Alpha" }, { name: "个人助理" }]);
+  const noIdOrderB = orderBotsStably([{ name: "Alpha" }, { name: "个人助理" }, { name: "Beta" }]);
+  assert.deepEqual(noIdOrderA.map((b) => b.name), ["个人助理", "Alpha", "Beta"]);
+  assert.deepEqual(noIdOrderB.map((b) => b.name), noIdOrderA.map((b) => b.name));
+});
+
+test("bot list retry and safe refresh/panel policies preserve live bots on transient failure and allow genuine empty", async () => {
+  assert.equal(BOT_LIST_TIMEOUT_MS, 12_000);
+  assert.equal(BOT_LIST_RETRY_DELAY_MS, 400);
+
+  const delays = [];
+  const timeouts = [];
+  let attemptCount = 0;
+  const recovered = await fetchBotList(
+    async (_args, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      attemptCount += 1;
+      if (attemptCount === 1) throw new Error("transient timeout");
+      return { bots: [{ id: "a", name: "个人助理" }] };
+    },
+    { sleep: async (ms) => { delays.push(ms); } },
+  );
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.attempts, 2);
+  assert.equal(recovered.bots.length, 1);
+  assert.deepEqual(timeouts, [12_000, 12_000]);
+  assert.deepEqual(delays, [400]);
+
+  const failedSnap = await collectOfficeSnapshot(
+    null,
+    async (args) => {
+      if (args[0] === "bot") throw new Error("daemon restarting");
+      return { worktrees: [] };
+    },
+    { sleep: async () => {} },
+  );
+  assert.equal(failedSnap.botListOk, false);
+  assert.equal(failedSnap.bots.length, 0);
+  assert.ok(failedSnap.errors.some((e) => e.includes("daemon restarting")));
+
+  const validEmptySnap = await collectOfficeSnapshot(
+    null,
+    async (args) => (args[0] === "bot" ? { bots: [] } : { worktrees: [] }),
+    { sleep: async () => {} },
+  );
+  assert.equal(validEmptySnap.botListOk, true);
+  assert.equal(validEmptySnap.bots.length, 0);
+  assert.equal(validEmptySnap.errors.length, 0);
+
+  const populated = buildOfficeSnapshot([{ id: "de9a870c", name: "个人助理", agent: "antigravity" }], [], new Map(), 5000);
+  const preservedWorker = mergeRefreshSnapshot(populated, { ...failedSnap, settings: { language: "zh" } });
+  assert.equal(preservedWorker.bots.length, 1);
+  assert.equal(preservedWorker.stale, true);
+  assert.equal(preservedWorker.botListOk, true);
+
+  const preservedErrorEmpty = mergeRefreshSnapshot(populated, { updatedAt: 6000, bots: [], errors: ["cli failed"] });
+  assert.equal(preservedErrorEmpty.bots.length, 1);
+  assert.equal(preservedErrorEmpty.stale, true);
+
+  const clearedOnTrueEmpty = mergeRefreshSnapshot(populated, validEmptySnap);
+  assert.equal(clearedOnTrueEmpty.bots.length, 0);
+  assert.equal(clearedOnTrueEmpty.botListOk, true);
+  assert.equal(clearedOnTrueEmpty.stale, false);
+
+  assert.deepEqual(panelEmptyState({ bots: [], botListOk: false }, { initialized: false }), { showEmpty: false, kind: "loading" });
+  assert.deepEqual(panelEmptyState(failedSnap, { initialized: true }), { showEmpty: false, kind: "retry" });
+  assert.deepEqual(panelEmptyState(validEmptySnap, { initialized: true }), { showEmpty: true, kind: "empty" });
+
+  const panelKept = applyPanelSnapshot(populated, failedSnap);
+  assert.equal(panelKept.bots.length, 1);
+  assert.equal(panelEmptyState(panelKept, { initialized: true }).showEmpty, false);
+  const panelTrueEmpty = applyPanelSnapshot(populated, validEmptySnap);
+  assert.equal(panelTrueEmpty.bots.length, 0);
+  assert.deepEqual(panelEmptyState(panelTrueEmpty, { initialized: true }), { showEmpty: true, kind: "empty" });
+});
+
+test("wide hallway spine routes top-row desks straight up to decision without descending to hall_mid", () => {
+  for (const [count, options] of [[6, {}], [6, { availableHeight: 820 }], [8, {}], [12, {}]]) {
+    const layout = createOfficeLayout(1040, count, options);
+    const graph = doorwayGraph(layout);
+    for (const deskId of ["desk:0", "desk:1"]) {
+      const route = shortestPath(graph, deskId, "decision_hub");
+      assert.ok(route, `${deskId} -> decision_hub missing`);
+      assert.ok(isOrthogonalPath(route));
+      assert.equal(hitsSolidWall(graph, route), false);
+      assert.equal(intersectsRect(route, layout.rooms.restroom), false);
+      assert.ok(route.every((step) => step.y < graph.nodes.hall_mid.y), `${deskId} detoured down to hall_mid (${graph.nodes.hall_mid.y})`);
+      const names = routeNodes(graph, route);
+      assert.ok(names.includes("hall_top"));
+      assert.ok(!names.includes("hall_mid"));
+
+      const toSlot = routeToPoint(graph, layout.desks[Number(deskId.split(":")[1])], deskId, "decision_hub", roomSlotPoint(layout, "decision", 0));
+      assert.ok(toSlot.every((step) => step.y < graph.nodes.hall_mid.y));
+      assert.equal(hitsSolidWall(graph, toSlot), false);
+    }
+
+    const bottomDesk = layout.desks[count - 1];
+    for (const target of ["decision_hub", "coffee", "smoking_hub", "restroom_hub"]) {
+      const route = shortestPath(graph, bottomDesk.id, target);
+      assert.ok(route && isOrthogonalPath(route) && !hitsSolidWall(graph, route));
+    }
+  }
 });

@@ -2,6 +2,7 @@ import { OfficeRenderer } from "./renderer.js";
 import { allocateSlots } from "./slacking.js";
 import { closeInspector, showBotInspector, showOwnerInspector } from "./inspector.js";
 import { strings } from "./i18n.js";
+import { applyPanelSnapshot, panelEmptyState } from "./snapshot-policy.js";
 
 const api = {
   request(name, data) { const request = window.orca?.plugin?.request; return request ? request.call(window.orca.plugin, name, data) : Promise.reject(new Error("Orca plugin bridge is still connecting")); },
@@ -9,7 +10,7 @@ const api = {
 };
 
 const canvas = document.querySelector("canvas"); const inspector = document.querySelector("#inspector"); const status = document.querySelector("#status"); const empty = document.querySelector("#empty-state"); const title = document.querySelector("#app-title"); const subtitle = document.querySelector("#app-subtitle");
-let snapshot = { bots: [], summary: {}, settings: {} }; let assignments = {}; let ownerImage = ""; let ownerState = { mode: "preset:marvis", path: "" }; let loading = true;
+let snapshot = { bots: [], botListOk: false, summary: {}, settings: {} }; let assignments = {}; let ownerImage = ""; let ownerState = { mode: "preset:marvis", path: "" }; let loading = true; let initialized = false; let lastError = "";
 const renderer = new OfficeRenderer(canvas, {
   onBot(bot) { showBotInspector(inspector, bot, api, () => void refresh(true), snapshot.settings?.language); },
   onOwner() { showOwnerInspector(inspector, ownerState, api, () => void refresh(true), snapshot.settings?.language); },
@@ -17,18 +18,29 @@ const renderer = new OfficeRenderer(canvas, {
 await renderer.ready();
 
 function renderHeader(copy) {
-  title.textContent = copy.title; subtitle.textContent = copy.subtitle;
+  const overlay = panelEmptyState(snapshot, { initialized, error: lastError });
+  title.textContent = copy.title;
+  subtitle.textContent = overlay.kind === "loading"
+    ? copy.loading
+    : overlay.kind === "retry" || overlay.kind === "stale"
+      ? `${copy.subtitle} · ${copy.loading}`
+      : copy.subtitle;
   const decisions = Number(snapshot.summary?.decisionCount || 0); const total = Number(snapshot.summary?.totalBots || 0); const working = Number(snapshot.summary?.workingBots || 0);
   status.innerHTML = `<button id="needs" class="${decisions ? "attention" : "positive"}">${decisions ? `● ${decisions} ${copy.needs}` : `✓ ${copy.noDecisions}`}</button><span>${working}/${total} ${copy.working}</span><button id="refresh">${copy.refresh}</button>`;
   status.querySelector("#refresh").onclick = () => void refresh(true);
-  status.querySelector("#needs").onclick = () => { const bot = snapshot.bots?.find((entry) => entry.needsDecision); if (bot) showBotInspector(inspector, bot, api, () => void refresh(true), snapshot.settings?.language); };
+  status.querySelector("#needs").onclick = () => { const bot = snapshot.decisionList?.[0] || snapshot.bots?.find((entry) => entry.needsDecision); if (bot) showBotInspector(inspector, bot, api, () => void refresh(true), snapshot.settings?.language); };
 }
 
 function apply(next) {
-  if (!next) return; snapshot = next; const copy = strings(snapshot.settings?.language); loading = false;
-  assignments = allocateSlots(snapshot.bots || [], { ...(snapshot.settings || {}), previous: assignments }); renderHeader(copy);
-  const noBots = !(snapshot.bots || []).length; empty.hidden = !noBots;
-  if (noBots) empty.innerHTML = `<strong>${copy.noBots}</strong><span>${copy.noBotsDetail}</span>`;
+  if (!next) return;
+  initialized = true; lastError = ""; loading = false;
+  snapshot = applyPanelSnapshot(snapshot, next);
+  const copy = strings(snapshot.settings?.language);
+  assignments = allocateSlots(snapshot.bots || [], { ...(snapshot.settings || {}), previous: assignments });
+  renderHeader(copy);
+  const overlay = panelEmptyState(snapshot, { initialized, error: lastError });
+  empty.hidden = !overlay.showEmpty;
+  if (overlay.showEmpty) empty.innerHTML = `<strong>${copy.noBots}</strong><span>${copy.noBotsDetail}</span>`;
   renderer.update({ bots: snapshot.bots || [], assignment: assignments, ownerMode: ownerState.mode || snapshot.settings?.ownerAvatarMode, ownerImage, language: snapshot.settings?.language });
 }
 
@@ -41,7 +53,8 @@ async function refresh(force = false) {
     bridgeAttempts = 0; ownerImage = owner?.image || ""; ownerState = state || ownerState; apply(next);
   } catch (error) {
     if (bridgeAttempts++ < 8) { setTimeout(() => void refresh(force), 180); return; }
-    loading = false; empty.hidden = false; empty.innerHTML = `<strong>Office unavailable</strong><span>${String(error.message || error)}</span>`;
+    loading = false; lastError = String(error.message || error); empty.hidden = true;
+    renderHeader(strings(snapshot.settings?.language));
   }
 }
 

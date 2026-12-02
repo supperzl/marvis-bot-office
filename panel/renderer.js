@@ -23,14 +23,68 @@ export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "sc
 export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
 export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
+export const PRIMARY_BOT_NAME = "个人助理";
+export const CHAIR_ICON_FACTORS = Object.freeze({ boss: .39, standard: .47 });
 
 function rr(ctx, x, y, w, h, radius = 8) { ctx.beginPath(); ctx.roundRect(x, y, w, h, radius); }
 function text(ctx, value, x, y, color, align = "left") { ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(value, x, y); }
 function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
 function pointIn(rect, x, y) { return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; }
 function propFrame(atlas, key, scale = 1) { const frame = atlas.meta?.props?.[key] || [0, 0, 0, 0]; return { w: frame[2] * scale, h: frame[3] * scale }; }
-function isBoss(bot, index) { return Boolean(bot?.isBoss) || index === 0; }
+
+export function botIdentity(bot, fallbackIndex = 0) {
+  return String(bot?.id || "").trim() || String(bot?.name || "").trim() || `bot:${fallbackIndex}`;
+}
+
+export function isPrimaryBotRecord(bot) {
+  return Boolean(bot?.isBoss) || String(bot?.name || "").trim() === PRIMARY_BOT_NAME;
+}
+
+export function orderBotsStably(bots = []) {
+  return [...(bots || [])].sort((a, b) => {
+    const primaryDelta = (isPrimaryBotRecord(a) ? 0 : 1) - (isPrimaryBotRecord(b) ? 0 : 1);
+    if (primaryDelta !== 0) return primaryDelta;
+    const aKey = String(a?.id || "").trim() || String(a?.name || "").trim();
+    const bKey = String(b?.id || "").trim() || String(b?.name || "").trim();
+    const byKey = aKey.localeCompare(bKey, "en");
+    if (byKey !== 0) return byKey;
+    return String(a?.name || "").localeCompare(String(b?.name || ""), "zh-Hans-CN");
+  });
+}
+
+export function resolvePrimaryBotId(bots = []) {
+  if (!Array.isArray(bots) || !bots.length) return null;
+  const explicit = bots.find((bot) => isPrimaryBotRecord(bot));
+  if (explicit) return botIdentity(explicit);
+  return botIdentity(orderBotsStably(bots)[0]);
+}
+
+export function isBoss(bot, index = 0, bots = null) {
+  if (isPrimaryBotRecord(bot)) return true;
+  if (Array.isArray(bots) && bots.length) return botIdentity(bot, index) === resolvePrimaryBotId(bots);
+  return index === 0;
+}
+
 export function scarfFor(bot, index = 0) { return bot?.scarf || DEFAULT_SCARVES[index % DEFAULT_SCARVES.length]; }
+
+export function assignBotStations(bots = []) {
+  const ordered = orderBotsStably(bots);
+  const primaryId = resolvePrimaryBotId(ordered);
+  return ordered.map((bot, index) => ({
+    id: botIdentity(bot, index),
+    name: bot.name,
+    deskIndex: index,
+    deskId: `desk:${index}`,
+    isBoss: isPrimaryBotRecord(bot) || botIdentity(bot, index) === primaryId,
+    scarf: scarfFor(bot, index),
+  }));
+}
+
+export function chairIconPosition(bounds, boss) {
+  const factor = boss ? CHAIR_ICON_FACTORS.boss : CHAIR_ICON_FACTORS.standard;
+  const size = Math.round(bounds.scale * 52);
+  return { factor, size, y: bounds.chairTop + bounds.chairSize.h * factor };
+}
 
 export function hitTargets(desk, actor, bubble = null) {
   const targets = [
@@ -130,14 +184,14 @@ function drawExtra(ctx, layout, colors, theme) { const room = layout.rooms.extra
 
 function stationBounds(atlas, desk, boss) { const scale = boss ? .42 : .44; const deskSize = propFrame(atlas, boss ? "desk_boss" : "desk", scale); const chairSize = propFrame(atlas, boss ? "chair_boss" : "chair", scale); const top = desk.y - deskSize.h / 2; const chairTop = top + deskSize.h * (boss ? .56 : .48); return { scale, deskSize, chairSize, left: desk.x - deskSize.w / 2, top, screenY: top - deskSize.h * (boss ? .04 : .25), chairTop }; }
 
-function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now) {
-  const boss = isBoss(bot, index); const bounds = stationBounds(atlas, desk, boss); const deskKey = boss ? "desk_boss" : "desk"; const shadowKey = boss ? "shadow_boss" : "shadow"; drawProp(ctx, atlas, shadowKey, bounds.left - bounds.deskSize.w * .26, bounds.top + bounds.deskSize.h * (boss ? .52 : .44), bounds.scale * .84, .42); drawProp(ctx, atlas, deskKey, bounds.left, bounds.top, bounds.scale);
+function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now, bots) {
+  const boss = isBoss(bot, index, bots); const bounds = stationBounds(atlas, desk, boss); const deskKey = boss ? "desk_boss" : "desk"; const shadowKey = boss ? "shadow_boss" : "shadow"; drawProp(ctx, atlas, shadowKey, bounds.left - bounds.deskSize.w * .26, bounds.top + bounds.deskSize.h * (boss ? .52 : .44), bounds.scale * .84, .42); drawProp(ctx, atlas, deskKey, bounds.left, bounds.top, bounds.scale);
   const screen = propFrame(atlas, "screen", bounds.scale); const screenX = desk.x - screen.w / 2; drawProp(ctx, atlas, "screen", screenX, bounds.screenY, bounds.scale); const working = bot.state === "working" || bot.workingWorkers; if (working) { drawProp(ctx, atlas, "screen_on", screenX + screen.w * .04, bounds.screenY + screen.w * .04, bounds.scale * .94, .94); ctx.save(); ctx.fillStyle = "rgba(255,255,255,.75)"; rr(ctx, screenX + screen.w * .18, bounds.screenY + screen.h * .38, screen.w * (.26 + Math.sin(now / 350 + desk.x) * .09), 2.5, 2); ctx.fill(); ctx.restore(); }
   ctx.save(); ctx.font = "650 10px system-ui"; text(ctx, bot.name, desk.x + 4, bounds.screenY - 9, colors.fg, "center"); ctx.beginPath(); ctx.arc(desk.x - ctx.measureText(bot.name).width / 2 - 5, bounds.screenY - 13, 3, 0, Math.PI * 2); ctx.fillStyle = scarfFor(bot, index); ctx.fill(); ctx.restore(); return bounds;
 }
 
-function drawChair(ctx, atlas, desk, bot, index, bounds) { const boss = isBoss(bot, index); const key = boss ? "chair_boss" : "chair"; drawProp(ctx, atlas, key, desk.x - bounds.chairSize.w / 2, bounds.chairTop, bounds.scale); }
-function drawChairIcon(ctx, desk, bot, index, bounds) { const boss = isBoss(bot, index); const iconY = bounds.chairTop + bounds.chairSize.h * (boss ? .58 : .54); agentIcons.draw(ctx, bot.engine, desk.x, iconY, Math.round(bounds.scale * 52), { color: boss ? "#f8fafc" : "#334155", surface: "transparent" }); }
+function drawChair(ctx, atlas, desk, bot, index, bounds, bots) { const boss = isBoss(bot, index, bots); const key = boss ? "chair_boss" : "chair"; drawProp(ctx, atlas, key, desk.x - bounds.chairSize.w / 2, bounds.chairTop, bounds.scale); }
+function drawChairIcon(ctx, desk, bot, index, bounds, bots) { const boss = isBoss(bot, index, bots); const { y, size } = chairIconPosition(bounds, boss); agentIcons.draw(ctx, bot.engine, desk.x, y, size, { color: boss ? "#f8fafc" : "#334155", surface: "transparent" }); }
 
 function drawNamePill(ctx, bot, actor, desk, standing, colors) { ctx.save(); ctx.font = "650 10px system-ui"; const width = ctx.measureText(bot.name).width + 16; const y = standing ? actor.y + 25 : desk.y + 65; rr(ctx, actor.x - width / 2, y, width, 18, 9); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); text(ctx, bot.name, actor.x, y + 12.5, colors.fg, "center"); ctx.restore(); }
 
@@ -229,7 +283,7 @@ export class OfficeRenderer {
   constructor(canvas, callbacks = {}) { this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.callbacks = callbacks; this.atlas = new SpriteAtlas(); this.layout = null; this.graph = null; this.bots = []; this.assignment = {}; this.actors = new Map(); this.hitboxes = []; this.ownerMode = "preset:marvis"; this.ownerImage = ""; this.language = "auto"; this.running = false; this.lastFrame = 0; this.sizeKey = ""; this.resizeTimer = null; this.loop = this.loop.bind(this); const scheduleResize = () => { clearTimeout(this.resizeTimer); this.resizeTimer = setTimeout(() => this.resize(), 60); }; this.observer = new ResizeObserver(scheduleResize); this.observer.observe(canvas.parentElement); if (typeof window !== "undefined") window.addEventListener("resize", scheduleResize); this.themeObserver = new MutationObserver(() => this.draw(performance.now())); this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] }); globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => this.draw(performance.now())); document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.running) { this.running = true; requestAnimationFrame(this.loop); } }); this.bind(); }
   async ready() { await Promise.all([this.atlas.load(), agentIcons.load()]); await agentIcons.preload(["antigravity", "codex", "claude", "pi", "opencode", "cursor", "kimi", "grok", "qwen-code", "cline", "copilot", "droid"], ["#334155", "#f8fafc"]); return this; }
   bind() { const hitAt = (event) => { const rect = this.canvas.getBoundingClientRect(); return [...this.hitboxes].reverse().find((entry) => pointIn(entry, event.clientX - rect.left, event.clientY - rect.top)); }; this.canvas.addEventListener("click", (event) => { const hit = hitAt(event); if (hit?.kind === "owner") this.callbacks.onOwner?.(); else if (hit?.bot) this.callbacks.onBot?.(hit.bot); }); this.canvas.addEventListener("mousemove", (event) => { this.canvas.style.cursor = hitAt(event) ? "pointer" : "default"; }); }
-  update({ bots = [], assignment = {}, ownerMode, ownerImage, language }) { this.bots = bots; this.assignment = assignment; this.ownerMode = ownerMode || this.ownerMode; this.ownerImage = ownerImage || ""; this.language = language || this.language; if (this.layout) this.placeActors(false); this.resize(); }
+  update({ bots = [], assignment = {}, ownerMode, ownerImage, language }) { this.bots = orderBotsStably(bots); this.assignment = assignment; this.ownerMode = ownerMode || this.ownerMode; this.ownerImage = ownerImage || ""; this.language = language || this.language; if (this.layout) this.placeActors(false); this.resize(); }
   resize() {
     const width = Math.max(320, this.canvas.parentElement?.clientWidth || 320);
     const offsetTop = this.canvas.parentElement?.offsetTop || 0;
@@ -306,8 +360,8 @@ export class OfficeRenderer {
     if (!this.atlas.meta || !this.atlas.props.complete || !this.atlas.chars.complete) { ctx.fillStyle = colors.sub; ctx.font = "13px system-ui"; text(ctx, "Loading furnished Marvis office…", layout.width / 2, layout.height / 2, colors.sub, "center"); return; }
     drawArchitecture(ctx, layout, this.graph, colors, copy); drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage); drawPantry(ctx, this.atlas, layout, colors, theme, now); drawSmoking(ctx, layout, colors, theme, now); drawRestroom(ctx, this.atlas, layout); drawExtra(ctx, layout, colors, theme);
     this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: layout.rooms.decision.y + 44, w: 144, h: 107 }]; const stations = [];
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; this.advance(actor, now); const seated = isSeatedAtDesk(actor, desk, now); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index]); drawChairIcon(ctx, desk, bot, index, stations[index]); });
+    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now, this.bots); });
+    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; this.advance(actor, now); const seated = isSeatedAtDesk(actor, desk, now); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index], this.bots); drawChairIcon(ctx, desk, bot, index, stations[index], this.bots); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor || isSeatedAtDesk(actor, desk, now)) return; const assignment = assignmentFallback(this.assignment, bot); drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false); const bubble = bot.needsDecision ? drawBubble(ctx, bot, actor, layout, bot.decisionCount) : null; for (const target of hitTargets(desk, actor, bubble)) this.hitboxes.push({ ...target, bot }); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (desk && actor && isSeatedAtDesk(actor, desk, now)) for (const target of hitTargets(desk, actor)) this.hitboxes.push({ ...target, bot }); });
   }
