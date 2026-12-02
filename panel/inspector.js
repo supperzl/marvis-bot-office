@@ -1,6 +1,7 @@
-import { OWNER_PRESETS } from "./owner-presets.js";
+import { compressAvatarImage, ownerPresetsForLocale } from "./owner-presets.js";
 import { agentIcons } from "./agent-icons.js";
 import { strings } from "./i18n.js";
+import { applyOptimisticOwnerUpdate, reconcileOwnerResponse } from "./snapshot-policy.js";
 
 const esc = (value) => String(value || "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
@@ -34,10 +35,105 @@ export function showBotInspector(root, bot, api, onComplete, language = "auto") 
   bindDismiss(root); root.querySelector(".close")?.focus();
 }
 
-export function showOwnerInspector(root, state, api, onComplete, language = "auto") {
+export function showOwnerInspector(root, state, api, onOwnerChange, language = "auto") {
   const copy = strings(language);
+  const presets = ownerPresetsForLocale(language);
+  let current = { mode: state?.mode || "preset:marvis", path: state?.path || "", image: state?.image || "" };
   root.hidden = false;
-  root.innerHTML = `<section class="inspector owner" role="dialog" aria-modal="true" aria-label="${esc(copy.ownerAvatar)}"><button class="close" aria-label="Close">×</button><div class="eyebrow">${esc(copy.owner)}</div><h2>${esc(copy.ownerAvatar)}</h2><div class="presets">${OWNER_PRESETS.map(([id, label]) => `<button data-mode="${id}" class="${state.mode === id ? "selected" : ""}">${esc(label)}</button>`).join("")}</div><label>${esc(copy.localImage)}<input class="owner-path" value="${esc(state.path || "")}" placeholder="${esc(copy.localImageHint)}"/></label><p>${esc(copy.neverUpload)}</p></section>`;
-  root.querySelectorAll("[data-mode]").forEach((button) => button.addEventListener("click", async () => { const path = root.querySelector(".owner-path").value.trim(); button.disabled = true; try { await api.setOwner({ mode: button.dataset.mode, path }); onComplete?.(); showOwnerInspector(root, { mode: button.dataset.mode, path }, api, onComplete, language); } finally { button.disabled = false; } }));
-  bindDismiss(root); root.querySelector(".close")?.focus();
+  root.innerHTML = `
+    <section class="inspector owner" role="dialog" aria-modal="true" aria-label="${esc(copy.ownerAvatar)}">
+      <button class="close" aria-label="Close">×</button>
+      <div class="eyebrow">${esc(copy.owner)}</div>
+      <h2>${esc(copy.ownerAvatar)}</h2>
+      <div class="presets">${presets.map(([id, label]) => `<button type="button" data-mode="${id}" class="${current.mode === id ? "selected" : ""}">${esc(label)}</button>`).join("")}</div>
+      <div class="owner-file-row">
+        <label class="file-btn"><span>${esc(copy.chooseImage)}</span><input type="file" accept="image/*" class="owner-file" /></label>
+        <button type="button" class="owner-clear">${esc(copy.clearImage)}</button>
+      </div>
+      <form class="owner-path-form">
+        <label>${esc(copy.localImage)}
+          <div class="owner-path-row">
+            <input class="owner-path" value="${esc(current.path || "")}" placeholder="${esc(copy.localImageHint)}"/>
+            <button type="submit" class="owner-apply">${esc(copy.applyImage)}</button>
+          </div>
+        </label>
+      </form>
+      <p class="owner-status" aria-live="polite">${current.image ? esc(copy.customImageActive) : ""}</p>
+      <p>${esc(copy.neverUpload)}</p>
+    </section>
+  `;
+
+  const statusEl = root.querySelector(".owner-status");
+  const pathInput = root.querySelector(".owner-path");
+  const fileInput = root.querySelector(".owner-file");
+  const clearBtn = root.querySelector(".owner-clear");
+
+  function syncUi(next, statusText = "", statusClass = "") {
+    current = next;
+    root.querySelectorAll("[data-mode]").forEach((btn) => btn.classList.toggle("selected", btn.dataset.mode === next.mode));
+    pathInput.value = next.path || "";
+    clearBtn.disabled = !next.image && !next.path;
+    statusEl.className = `owner-status${statusClass ? ` ${statusClass}` : ""}`;
+    statusEl.textContent = statusText || (next.image ? copy.customImageActive : "");
+  }
+
+  async function commit(rpcPayload, optimisticPatch) {
+    const previous = { ...current };
+    const optimistic = applyOptimisticOwnerUpdate(previous, optimisticPatch);
+    syncUi(optimistic, copy.saving);
+    onOwnerChange?.(optimistic, { pending: true });
+    try {
+      const saved = await api.setOwner(rpcPayload);
+      const reconciled = reconcileOwnerResponse(optimistic, saved);
+      syncUi(reconciled, copy.saved, "ok");
+      onOwnerChange?.(reconciled, { settled: true });
+    } catch (error) {
+      syncUi(previous, error?.message || String(error), "error");
+      onOwnerChange?.(previous, { settled: true });
+    }
+  }
+
+  root.querySelectorAll("[data-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.mode;
+      void commit({ mode, clearImage: true }, { mode, clearImage: true });
+    });
+  });
+
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    statusEl.className = "owner-status";
+    statusEl.textContent = copy.saving;
+    try {
+      const dataUrl = await compressAvatarImage(file);
+      await commit({ mode: current.mode, path: "", image: dataUrl }, { path: "", image: dataUrl });
+    } catch (error) {
+      statusEl.className = "owner-status error";
+      statusEl.textContent = error?.message || copy.imageTooLarge;
+    }
+  });
+
+  clearBtn.addEventListener("click", () => {
+    void commit({ mode: current.mode, clearImage: true }, { clearImage: true });
+  });
+
+  root.querySelector(".owner-path-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const raw = pathInput.value.trim();
+    if (!raw) {
+      void commit({ mode: current.mode, clearImage: true }, { clearImage: true });
+      return;
+    }
+    if (raw.startsWith("data:image/")) {
+      void commit({ mode: current.mode, path: "", image: raw }, { path: "", image: raw });
+      return;
+    }
+    void commit({ mode: current.mode, path: raw }, { path: raw });
+  });
+
+  syncUi(current);
+  bindDismiss(root);
+  root.querySelector(".close")?.focus();
 }

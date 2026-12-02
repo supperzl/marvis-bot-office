@@ -8,7 +8,7 @@ import {
   fetchBotList,
   parseAskFromEvents,
 } from "../worker/orca-data.mjs";
-import { buildDecisionArgs, mergeRefreshSnapshot } from "../worker/main.mjs";
+import { buildDecisionArgs, createOwnerStore, mergeRefreshSnapshot, OWNER_STORAGE_KEY } from "../worker/main.mjs";
 import { createOfficeLayout, DESK_GRID_CONFIG, roomSlotPoint } from "../panel/layout.js";
 import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import {
@@ -29,7 +29,7 @@ import {
   walkDirectionFor,
 } from "../panel/pathfinding.js";
 import { resolveAgentIcon } from "../panel/agent-icons.js";
-import { contrastRatio, parseCssRgb, rgbFromCss, themeFromColors } from "../panel/theme.js";
+import { contrastRatio, parseCssRgb, readThemeFromCss, rgbFromCss, subscribeThemeChanges, themeFromColors } from "../panel/theme.js";
 import { readFileSync } from "node:fs";
 import {
   ANIMATION_FPS,
@@ -52,9 +52,24 @@ import {
   scarfFor,
   stepActor,
 } from "../panel/renderer.js";
-import { applyPanelSnapshot, panelEmptyState } from "../panel/snapshot-policy.js";
+import {
+  applyOptimisticOwnerUpdate,
+  applyPanelSnapshot,
+  panelEmptyState,
+  reconcileOwnerFromSnapshot,
+  reconcileOwnerResponse,
+} from "../panel/snapshot-policy.js";
 import { SpriteAtlas, tintedSheetKey } from "../panel/sprites.js";
-import { OWNER_PRESETS } from "../panel/owner-presets.js";
+import {
+  clearOwnerImageCache,
+  DEFAULT_OWNER_MODE,
+  drawOwner,
+  fitAvatarDimensions,
+  getCachedOwnerImage,
+  OWNER_PRESET_LABELS,
+  OWNER_PRESETS,
+  ownerPresetsForLocale,
+} from "../panel/owner-presets.js";
 
 test("snapshot parsing prioritizes Needs-you and preserves item context", () => {
   const asks = new Map([["软件开发", [{ number: 8, title: "Release", ask: { context: "Ship it", questions: [{ prompt: "Ship?", recommended: 0, options: [{ label: "Yes", detail: "" }] }] } }]]]);
@@ -701,4 +716,195 @@ test("atlas contains six walk_up and six walk_down frames compatible with Sprite
     if (prevImage === undefined) delete globalThis.Image;
     else globalThis.Image = prevImage;
   }
+});
+
+test("official --orca-* CSS theme tokens take precedence, frameless office CSS is transparent, and theme subscription is safe", () => {
+  const tokens = {
+    "--orca-background": "#f6f4ef",
+    "--background": "#ffffff",
+    "--orca-card": "#fcfaf5",
+    "--card": "#eeeeee",
+    "--orca-foreground": "#2b2520",
+    "--orca-border": "#e5dccb",
+    "--orca-muted": "#f0ebe1",
+  };
+  const theme = readThemeFromCss((name) => tokens[name] || "", { prefersDark: true });
+  assert.deepEqual(theme.bgRgb, [246, 244, 239]);
+  assert.equal(theme.bg, "rgb(246 244 239 / 1)");
+  assert.equal(theme.warm, true);
+  assert.equal(theme.dark, false);
+  assert.deepEqual(theme.cardRgb, [252, 250, 245]);
+
+  const legacyFallback = readThemeFromCss((name) => ({ "--background": "#12151c", "--card": "#1a1e28" }[name] || ""));
+  assert.deepEqual(legacyFallback.bgRgb, [18, 21, 28]);
+  assert.equal(legacyFallback.dark, true);
+  assert.ok(contrastRatio(legacyFallback.fgRgb, legacyFallback.cardRgb) >= 4.5);
+
+  let disposed = false;
+  let registeredEvent = "";
+  let themeHandler = null;
+  let calls = 0;
+  const dispose = subscribeThemeChanges(() => { calls += 1; }, {
+    orca: {
+      on(event, handler) {
+        registeredEvent = event;
+        themeHandler = handler;
+        return { dispose() { disposed = true; } };
+      },
+    },
+    doc: null,
+    matchMediaFn: null,
+  });
+  assert.equal(registeredEvent, "theme");
+  themeHandler({ colorScheme: "dark" });
+  assert.equal(calls, 1);
+  dispose();
+  assert.equal(disposed, true);
+
+  const safeNoOrca = subscribeThemeChanges(() => {}, { orca: null, doc: null, matchMediaFn: null });
+  safeNoOrca();
+
+  const css = readFileSync(new URL("../panel/styles.css", import.meta.url), "utf8");
+  for (const token of ["--orca-background", "--orca-foreground", "--orca-card", "--orca-border", "--orca-muted", "--orca-ring", "--orca-radius", "--orca-font-sans"]) {
+    assert.ok(css.includes(token), `missing ${token} in panel/styles.css`);
+  }
+  assert.match(css, /\.office\s*\{[^}]*background:\s*transparent;\s*border:\s*0;\s*border-radius:\s*0;/);
+});
+
+test("owner persistence store, optimistic updates, and snapshot sync handle empty, presets, and custom Data URLs", async () => {
+  const storageMap = new Map();
+  const settingsMap = new Map([["ownerAvatarMode", "empty"], ["ownerAvatarPath", ""]]);
+  const storage = {
+    get: async (key) => (storageMap.has(key) ? storageMap.get(key) : null),
+    set: async (key, val) => { storageMap.set(key, val); },
+  };
+  const settings = {
+    get: async (key) => settingsMap.get(key),
+    set: async (key, val) => { settingsMap.set(key, val); },
+  };
+  const sampleDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=";
+  const store = createOwnerStore({ storage, settings });
+
+  const initial = await store.getState();
+  assert.equal(initial.mode, "empty");
+
+  const marvis = await store.setState({ mode: "preset:marvis", clearImage: true });
+  assert.deepEqual(marvis, { mode: "preset:marvis", path: "", image: "" });
+
+  const cat = await store.setState({ mode: "preset:cat", clearImage: true });
+  assert.deepEqual(cat, { mode: "preset:cat", path: "", image: "" });
+
+  const custom = await store.setState({ mode: "preset:cat", path: "", image: sampleDataUrl });
+  assert.deepEqual(custom, { mode: "preset:cat", path: "", image: sampleDataUrl });
+
+  // Simulate fresh worker restart where settings has empty path, verifying storage restores the custom Data URL.
+  const restarted = createOwnerStore({ storage, settings });
+  assert.deepEqual(await restarted.getState(), { mode: "preset:cat", path: "", image: sampleDataUrl });
+
+  const backToPreset = await restarted.setState({ mode: "preset:shiba", clearImage: true });
+  assert.deepEqual(backToPreset, { mode: "preset:shiba", path: "", image: "" });
+  assert.equal(storageMap.get(OWNER_STORAGE_KEY).mode, "preset:shiba");
+  assert.equal(settingsMap.get("ownerAvatarMode"), "preset:shiba");
+
+  await assert.rejects(() => store.setState({ mode: "invalid:mode" }), /unsupported owner avatar mode/);
+
+  const brokenStore = createOwnerStore({
+    storage: { get: async () => null, set: async () => { throw new Error("storage offline"); } },
+    settings: { get: async () => undefined, set: async () => { throw new Error("settings offline"); } },
+  });
+  await assert.rejects(() => brokenStore.setState({ mode: "preset:marvis" }), /storage offline|settings offline/);
+
+  let localOwner = { mode: "empty", path: "", image: "" };
+  localOwner = applyOptimisticOwnerUpdate(localOwner, { mode: "preset:marvis", clearImage: true });
+  assert.deepEqual(localOwner, { mode: "preset:marvis", path: "", image: "" });
+  localOwner = applyOptimisticOwnerUpdate(localOwner, { mode: "preset:cat", clearImage: true });
+  localOwner = applyOptimisticOwnerUpdate(localOwner, { path: "", image: sampleDataUrl });
+  assert.equal(localOwner.image, sampleDataUrl);
+  localOwner = reconcileOwnerResponse(localOwner, { mode: "preset:cat", path: "", image: sampleDataUrl });
+  assert.equal(localOwner.mode, "preset:cat");
+
+  assert.equal(
+    reconcileOwnerFromSnapshot(localOwner, { settings: { ownerAvatarMode: "preset:shiba", ownerAvatarPath: "" } }, { pendingMutation: true }).mode,
+    "preset:cat",
+  );
+  const synced = reconcileOwnerFromSnapshot(localOwner, { settings: { ownerAvatarMode: "preset:shiba", ownerAvatarPath: "" } }, { pendingMutation: false });
+  assert.deepEqual(synced, { mode: "preset:shiba", path: "", image: "" });
+
+  const keptDataUrl = reconcileOwnerFromSnapshot(
+    { mode: "preset:cat", path: "", image: sampleDataUrl },
+    { settings: { ownerAvatarMode: "preset:cat", ownerAvatarPath: "" } },
+    { pendingMutation: false },
+  );
+  assert.equal(keptDataUrl.image, sampleDataUrl);
+});
+
+test("owner image cache reuses Image, triggers onload redraw callback, and fitAvatarDimensions caps at 256px", () => {
+  assert.deepEqual(fitAvatarDimensions(1024, 512), { width: 256, height: 128, scale: 0.25 });
+  assert.deepEqual(fitAvatarDimensions(200, 120), { width: 200, height: 120, scale: 1 });
+
+  clearOwnerImageCache();
+  const prevImage = globalThis.Image;
+  const instances = [];
+  globalThis.Image = class MockOwnerImage {
+    constructor() {
+      this.complete = false;
+      this.naturalWidth = 0;
+      this.onload = null;
+      this.onerror = null;
+      this._src = "";
+      instances.push(this);
+    }
+    set src(val) { this._src = val; }
+    get src() { return this._src; }
+  };
+  try {
+    let redrawCount = 0;
+    const onLoad = () => { redrawCount += 1; };
+    const src = "data:image/webp;base64,AAAA";
+    const first = getCachedOwnerImage(src, onLoad);
+    const second = getCachedOwnerImage(src, onLoad);
+    assert.equal(first, second);
+    assert.equal(instances.length, 1);
+
+    const calls = [];
+    const mockCtx = {
+      save() {}, restore() {}, translate() {}, beginPath() {}, arc() {}, clip() {}, closePath() {},
+      roundRect() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, ellipse() {}, fillRect() {}, strokeRect() {},
+      createLinearGradient() { return { addColorStop() {} }; },
+      drawImage(img, x, y, w, h) { calls.push({ img, x, y, w, h }); },
+    };
+    drawOwner(mockCtx, 100, 100, "preset:marvis", src, onLoad);
+    assert.equal(calls.length, 0);
+
+    first.complete = true;
+    first.naturalWidth = 128;
+    first.onload();
+    assert.equal(redrawCount, 1);
+
+    drawOwner(mockCtx, 100, 100, "preset:marvis", src, onLoad);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].img, first);
+    assert.deepEqual({ x: calls[0].x, y: calls[0].y, w: calls[0].w, h: calls[0].h }, { x: 80, y: 58, w: 40, h: 40 });
+  } finally {
+    clearOwnerImageCache();
+    if (prevImage === undefined) delete globalThis.Image;
+    else globalThis.Image = prevImage;
+  }
+});
+
+test("owner preset labels localize cleanly in zh and en with preset:marvis default", () => {
+  assert.equal(DEFAULT_OWNER_MODE, "preset:marvis");
+  const manifest = JSON.parse(readFileSync(new URL("../orca-plugin.json", import.meta.url), "utf8"));
+  const ownerSetting = manifest.contributes.settings.find((entry) => entry.key === "ownerAvatarMode");
+  assert.equal(ownerSetting.default, "preset:marvis");
+  assert.ok(manifest.capabilities.some((cap) => cap.kind === "storage:own"));
+
+  assert.deepEqual(
+    ownerPresetsForLocale("zh").map(([, label]) => label),
+    ["空椅隐形", "极淡剪影", "Marvis 总监", "商务男", "知性总监", "极客卫衣", "橘猫总监", "墨镜柴犬", "太空指挥官", "核心机甲"],
+  );
+  assert.deepEqual(
+    ownerPresetsForLocale("en").map(([, label]) => label),
+    OWNER_PRESETS.map(([id]) => OWNER_PRESET_LABELS.en[id]),
+  );
 });

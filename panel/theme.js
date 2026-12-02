@@ -58,7 +58,7 @@ export function themeFromColors(input = {}) {
     : contrastRatio([24, 24, 27], card) >= contrastRatio([248, 250, 252], card) ? [24, 24, 27] : [248, 250, 252];
   const muted = input.muted || fallback.muted;
   const border = input.border || fallback.border;
-  const warm = !dark && bg[0] - bg[2] >= 10;
+  const warm = !dark && bg[0] - bg[2] >= 6;
   return {
     bg: css(bg), card: css(card), fg: css(fg), border: css(border), muted: css(muted), dark, warm,
     bgRgb: bg, cardRgb: card, fgRgb: fg,
@@ -73,9 +73,10 @@ export function themeFromColors(input = {}) {
 
 export function rgbFromCss(value, fallback) {
   const raw = String(value || "").trim();
-  if (!raw || typeof document === "undefined" || !document.body) return fallback;
+  if (!raw) return fallback;
   const direct = parseCssRgb(raw);
   if (direct) return direct;
+  if (typeof document === "undefined" || !document.body) return fallback;
   const probe = document.createElement("span");
   probe.style.color = raw;
   // Invalid declarations inherit body color; only accept a value the browser assigned to this element.
@@ -86,19 +87,58 @@ export function rgbFromCss(value, fallback) {
   return parsed || fallback;
 }
 
+function firstTokenRgb(readProp, names) {
+  for (const name of names) {
+    const rgb = rgbFromCss(readProp?.(name), null);
+    if (rgb) return { name, rgb };
+  }
+  return { name: null, rgb: null };
+}
+
+export function readThemeFromCss(readProp, { prefersDark = false, explicitDark = false } = {}) {
+  const bgToken = firstTokenRgb(readProp, ["--orca-background", "--background"]);
+  const hasOfficialBg = bgToken.name === "--orca-background";
+  const rawBg = bgToken.rgb || LIGHT.bg;
+  // Orca shot can switch the media scheme before inherited host variables update when no official token is set.
+  if ((explicitDark || (!hasOfficialBg && prefersDark)) && luminance(rawBg) > .5) {
+    return themeFromColors({ ...DARK, forceDark: true });
+  }
+  const fallback = luminance(rawBg) < .22 ? DARK : LIGHT;
+  const card = firstTokenRgb(readProp, ["--orca-card", "--card"]).rgb || fallback.card;
+  const fg = firstTokenRgb(readProp, ["--orca-foreground", "--orca-card-foreground", "--foreground", "--card-foreground"]).rgb || fallback.fg;
+  const border = firstTokenRgb(readProp, ["--orca-border", "--orca-input", "--border"]).rgb || fallback.border;
+  const muted = firstTokenRgb(readProp, ["--orca-muted", "--muted"]).rgb || fallback.muted;
+  return themeFromColors({ bg: rawBg, card, fg, border, muted });
+}
+
 export function readTheme() {
   const root = getComputedStyle(document.documentElement);
-  const rawBg = rgbFromCss(root.getPropertyValue("--background"), LIGHT.bg);
   const prefersDark = typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches;
   const explicitDark = /dark/i.test(`${document.documentElement.className} ${document.documentElement.dataset.theme || ""} ${document.body?.className || ""}`);
-  // Orca shot can switch the media scheme before inherited host variables update.
-  if ((prefersDark || explicitDark) && luminance(rawBg) > .5) return themeFromColors({ ...DARK, forceDark: true });
-  const fallback = luminance(rawBg) < .22 ? DARK : LIGHT;
-  return themeFromColors({
-    bg: rawBg,
-    card: rgbFromCss(root.getPropertyValue("--card"), fallback.card),
-    fg: rgbFromCss(root.getPropertyValue("--foreground"), fallback.fg),
-    border: rgbFromCss(root.getPropertyValue("--border"), fallback.border),
-    muted: rgbFromCss(root.getPropertyValue("--muted"), fallback.muted),
-  });
+  return readThemeFromCss((name) => root.getPropertyValue(name), { prefersDark, explicitDark });
+}
+
+export function subscribeThemeChanges(onChange, { orca = globalThis.window?.orca, doc = globalThis.document, matchMediaFn = globalThis.matchMedia } = {}) {
+  const notify = () => { onChange?.(); };
+  let orcaSub = null;
+  try {
+    if (typeof orca?.on === "function") orcaSub = orca.on("theme", notify);
+  } catch {
+    orcaSub = null;
+  }
+  let observer = null;
+  if (typeof MutationObserver !== "undefined" && doc?.documentElement) {
+    observer = new MutationObserver(notify);
+    observer.observe(doc.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+  }
+  const media = typeof matchMediaFn === "function" ? matchMediaFn("(prefers-color-scheme: dark)") : null;
+  media?.addEventListener?.("change", notify);
+  return () => {
+    try {
+      if (typeof orcaSub === "function") orcaSub();
+      else orcaSub?.dispose?.();
+    } catch {}
+    observer?.disconnect?.();
+    media?.removeEventListener?.("change", notify);
+  };
 }

@@ -68,6 +68,7 @@
     { "kind": "workspace:write" },
     { "kind": "agent:read" },
     { "kind": "history:read" },
-    { "kind": "settings:own" }
+    { "kind": "settings:own" },
+    { "kind": "storage:own" }
   ]
 }

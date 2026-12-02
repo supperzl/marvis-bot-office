@@ -1,20 +1,152 @@
+import { resolveLanguage } from "./i18n.js";
+
+export const DEFAULT_OWNER_MODE = "preset:marvis";
+export const MAX_AVATAR_DIMENSION = 256;
+export const MAX_AVATAR_DATA_URL_LENGTH = 260_000;
+
 export const OWNER_PRESETS = [
-  ["empty", "Empty"], ["silhouette", "Silhouette"], ["preset:marvis", "Marvis"], ["preset:exec-m", "Executive man"], ["preset:exec-f", "Executive woman"], ["preset:hoodie", "Hoodie"], ["preset:cat", "Cat"], ["preset:shiba", "Shiba"], ["preset:astro", "Astro"], ["preset:robot", "Robot"],
+  ["empty", "Empty"],
+  ["silhouette", "Silhouette"],
+  ["preset:marvis", "Marvis"],
+  ["preset:exec-m", "Executive man"],
+  ["preset:exec-f", "Executive woman"],
+  ["preset:hoodie", "Hoodie"],
+  ["preset:cat", "Cat"],
+  ["preset:shiba", "Shiba"],
+  ["preset:astro", "Astro"],
+  ["preset:robot", "Robot"],
 ];
+
+export const OWNER_PRESET_LABELS = Object.freeze({
+  zh: Object.freeze({
+    empty: "空椅隐形",
+    silhouette: "极淡剪影",
+    "preset:marvis": "Marvis 总监",
+    "preset:exec-m": "商务男",
+    "preset:exec-f": "知性总监",
+    "preset:hoodie": "极客卫衣",
+    "preset:cat": "橘猫总监",
+    "preset:shiba": "墨镜柴犬",
+    "preset:astro": "太空指挥官",
+    "preset:robot": "核心机甲",
+  }),
+  en: Object.freeze({
+    empty: "Empty",
+    silhouette: "Silhouette",
+    "preset:marvis": "Marvis",
+    "preset:exec-m": "Executive man",
+    "preset:exec-f": "Executive woman",
+    "preset:hoodie": "Hoodie",
+    "preset:cat": "Cat",
+    "preset:shiba": "Shiba",
+    "preset:astro": "Astro",
+    "preset:robot": "Robot",
+  }),
+});
+
+export function ownerPresetLabel(mode, language = "auto") {
+  const locale = resolveLanguage(language);
+  return OWNER_PRESET_LABELS[locale]?.[mode] || OWNER_PRESET_LABELS.en[mode] || String(mode || "");
+}
+
+export function ownerPresetsForLocale(language = "auto") {
+  return OWNER_PRESETS.map(([id]) => [id, ownerPresetLabel(id, language)]);
+}
+
+export function fitAvatarDimensions(width, height, maxDim = MAX_AVATAR_DIMENSION) {
+  const safeMax = Math.max(16, Math.round(Number(maxDim) || MAX_AVATAR_DIMENSION));
+  const safeW = Math.max(1, Number(width) || 1);
+  const safeH = Math.max(1, Number(height) || 1);
+  const scale = Math.min(1, safeMax / Math.max(safeW, safeH));
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+    scale,
+  };
+}
+
+function readBlobAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Failed to read selected image"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadDomImage(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("Unsupported or unreadable image file"));
+    image.src = src;
+  });
+}
+
+export async function compressAvatarImage(file, { maxDim = MAX_AVATAR_DIMENSION, maxLength = MAX_AVATAR_DATA_URL_LENGTH } = {}) {
+  if (!file) throw new Error("No image selected");
+  const rawUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : await readBlobAsDataUrl(file);
+  try {
+    const image = await loadDomImage(rawUrl);
+    const { width, height } = fitAvatarDimensions(image.naturalWidth || image.width || maxDim, image.naturalHeight || image.height || maxDim, maxDim);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(image, 0, 0, width, height);
+    for (const [mime, quality] of [["image/webp", .88], ["image/webp", .76], ["image/webp", .62], ["image/png", undefined]]) {
+      const candidate = quality === undefined ? canvas.toDataURL(mime) : canvas.toDataURL(mime, quality);
+      if (candidate.startsWith("data:image/") && candidate.length <= maxLength) return candidate;
+    }
+    throw new Error("Image exceeds maximum encoded avatar size");
+  } finally {
+    if (rawUrl.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(rawUrl);
+    }
+  }
+}
 
 const imageCache = new Map();
 
-function cachedImage(src) {
-  if (!src || typeof Image === "undefined") return null;
-  let image = imageCache.get(src);
-  if (!image) { image = new Image(); image.src = src; imageCache.set(src, image); }
-  return image;
+export function clearOwnerImageCache() {
+  imageCache.clear();
 }
 
-export function drawOwner(ctx, x, y, mode = "preset:marvis", image = "") {
+export function getCachedOwnerImage(src, onLoad = null) {
+  if (!src || typeof Image === "undefined") return null;
+  let entry = imageCache.get(src);
+  if (!entry) {
+    const image = new Image();
+    entry = { image, listeners: new Set() };
+    if (typeof onLoad === "function") entry.listeners.add(onLoad);
+    imageCache.set(src, entry);
+    image.onload = () => {
+      const pending = [...entry.listeners];
+      entry.listeners.clear();
+      for (const callback of pending) callback(image);
+    };
+    image.onerror = () => {
+      entry.listeners.clear();
+    };
+    image.src = src;
+    return image;
+  }
+  if (!entry.image.complete && typeof onLoad === "function") entry.listeners.add(onLoad);
+  return entry.image;
+}
+
+export function drawOwner(ctx, x, y, mode = DEFAULT_OWNER_MODE, image = "", onImageLoad = null) {
   if (image) {
-    const avatar = cachedImage(image);
-    if (avatar.complete) { ctx.save(); ctx.beginPath(); ctx.arc(x, y - 22, 20, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(avatar, x - 20, y - 42, 40, 40); ctx.restore(); return; }
+    const avatar = getCachedOwnerImage(image, onImageLoad);
+    if (avatar && avatar.complete && (avatar.naturalWidth ?? 1) > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y - 22, 20, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(avatar, x - 20, y - 42, 40, 40);
+      ctx.restore();
+      return;
+    }
   }
   if (mode === "empty") return;
   ctx.save(); ctx.translate(x, y);

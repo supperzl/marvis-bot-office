@@ -1,6 +1,6 @@
 import { createOfficeLayout, roomSlotPoint } from "./layout.js";
 import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, walkDirectionFor } from "./pathfinding.js";
-import { readTheme } from "./theme.js";
+import { readTheme, subscribeThemeChanges } from "./theme.js";
 import { SpriteAtlas } from "./sprites.js";
 import { drawOwner } from "./owner-presets.js";
 import { agentIcons } from "./agent-icons.js";
@@ -145,9 +145,9 @@ function drawClock(ctx, x, y, colors) {
   ctx.save(); ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.strokeStyle = colors.fg; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(hour) * 6, y - Math.cos(hour) * 6); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(minute) * 9, y - Math.cos(minute) * 9); ctx.stroke(); ctx.restore();
 }
 
-function drawDecision(ctx, atlas, layout, colors, theme, ownerMode, ownerImage) {
+function drawDecision(ctx, atlas, layout, colors, theme, ownerMode, ownerImage, onAssetLoad) {
   const room = layout.rooms.decision; const scale = Math.min(.44, room.w / 700); const desk = propFrame(atlas, "desk_boss", scale); const chair = propFrame(atlas, "chair_boss", scale * .8); const centerX = room.x + room.w / 2; const deskY = room.y + Math.min(110, room.h * .52);
-  drawClock(ctx, room.x + room.w - 27, room.y + 38, colors); drawProp(ctx, atlas, "shadow_boss", centerX - desk.w * .78, deskY + desk.h * .05, scale * .86, .42); drawProp(ctx, atlas, "chair_boss", centerX - chair.w / 2, deskY - desk.h * .57, scale * .8); drawOwner(ctx, centerX, deskY - desk.h * .15, ownerMode, ownerImage); drawProp(ctx, atlas, "desk_boss", centerX - desk.w / 2, deskY - desk.h * .34, scale);
+  drawClock(ctx, room.x + room.w - 27, room.y + 38, colors); drawProp(ctx, atlas, "shadow_boss", centerX - desk.w * .78, deskY + desk.h * .05, scale * .86, .42); drawProp(ctx, atlas, "chair_boss", centerX - chair.w / 2, deskY - desk.h * .57, scale * .8); drawOwner(ctx, centerX, deskY - desk.h * .15, ownerMode, ownerImage, onAssetLoad); drawProp(ctx, atlas, "desk_boss", centerX - desk.w / 2, deskY - desk.h * .34, scale);
   const screen = propFrame(atlas, "screen", scale); drawProp(ctx, atlas, "screen", centerX - screen.w / 2, deskY - desk.h * .38, scale); drawProp(ctx, atlas, "screen_on", centerX - screen.w * .46, deskY - desk.h * .35, scale * .94, .9);
   ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = theme.dark ? "rgba(252,165,165,.5)" : "rgba(220,38,38,.35)"; ctx.beginPath(); ctx.ellipse(centerX - 58, deskY + 76, 22, 6, 0, 0, Math.PI * 2); ctx.ellipse(centerX + 58, deskY + 76, 22, 6, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
 }
@@ -298,7 +298,17 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
 }
 
 export class OfficeRenderer {
-  constructor(canvas, callbacks = {}) { this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.callbacks = callbacks; this.atlas = new SpriteAtlas(); this.layout = null; this.graph = null; this.bots = []; this.assignment = {}; this.actors = new Map(); this.hitboxes = []; this.ownerMode = "preset:marvis"; this.ownerImage = ""; this.language = "auto"; this.running = false; this.lastFrame = 0; this.sizeKey = ""; this.resizeTimer = null; this.loop = this.loop.bind(this); const scheduleResize = () => { clearTimeout(this.resizeTimer); this.resizeTimer = setTimeout(() => this.resize(), 60); }; this.observer = new ResizeObserver(scheduleResize); this.observer.observe(canvas.parentElement); if (typeof window !== "undefined") window.addEventListener("resize", scheduleResize); this.themeObserver = new MutationObserver(() => this.draw(performance.now())); this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] }); globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => this.draw(performance.now())); document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.running) { this.running = true; requestAnimationFrame(this.loop); } }); this.bind(); }
+  constructor(canvas, callbacks = {}) {
+    this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.callbacks = callbacks; this.atlas = new SpriteAtlas(); this.layout = null; this.graph = null; this.bots = []; this.assignment = {}; this.actors = new Map(); this.hitboxes = []; this.ownerMode = "preset:marvis"; this.ownerImage = ""; this.language = "auto"; this.running = false; this.lastFrame = 0; this.sizeKey = ""; this.resizeTimer = null; this.loop = this.loop.bind(this);
+    this.requestRedraw = () => this.draw(performance.now());
+    const scheduleResize = () => { clearTimeout(this.resizeTimer); this.resizeTimer = setTimeout(() => this.resize(), 60); };
+    this.observer = new ResizeObserver(scheduleResize); this.observer.observe(canvas.parentElement);
+    if (typeof window !== "undefined") window.addEventListener("resize", scheduleResize);
+    this.disposeTheme = subscribeThemeChanges(this.requestRedraw);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.running) { this.running = true; requestAnimationFrame(this.loop); } });
+    this.bind();
+  }
+  destroy() { this.disposeTheme?.(); this.observer?.disconnect?.(); }
   async ready() { await Promise.all([this.atlas.load(), agentIcons.load()]); await agentIcons.preload(["antigravity", "codex", "claude", "pi", "opencode", "cursor", "kimi", "grok", "qwen-code", "cline", "copilot", "droid"], ["#334155", "#f8fafc"]); return this; }
   bind() { const hitAt = (event) => { const rect = this.canvas.getBoundingClientRect(); return [...this.hitboxes].reverse().find((entry) => pointIn(entry, event.clientX - rect.left, event.clientY - rect.top)); }; this.canvas.addEventListener("click", (event) => { const hit = hitAt(event); if (hit?.kind === "owner") this.callbacks.onOwner?.(); else if (hit?.bot) this.callbacks.onBot?.(hit.bot); }); this.canvas.addEventListener("mousemove", (event) => { this.canvas.style.cursor = hitAt(event) ? "pointer" : "default"; }); }
   update({ bots = [], assignment = {}, ownerMode, ownerImage, language }) { this.bots = orderBotsStably(bots); this.assignment = assignment; this.ownerMode = ownerMode || this.ownerMode; this.ownerImage = ownerImage || ""; this.language = language || this.language; if (this.layout) this.placeActors(false); this.resize(); }
@@ -374,9 +384,9 @@ export class OfficeRenderer {
   }
   advance(actor, now) { stepActor(actor, now); }
   draw(now) {
-    if (!this.layout) return; const ctx = this.ctx; const theme = readTheme(); const colors = palette(theme); const layout = this.layout; const copy = strings(this.language); ctx.clearRect(0, 0, layout.width, layout.height); ctx.fillStyle = theme.bg; ctx.fillRect(0, 0, layout.width, layout.height);
+    if (!this.layout) return; const ctx = this.ctx; const theme = readTheme(); const colors = palette(theme); const layout = this.layout; const copy = strings(this.language); ctx.clearRect(0, 0, layout.width, layout.height);
     if (!this.atlas.meta || !this.atlas.props.complete || !this.atlas.chars.complete) { ctx.fillStyle = colors.sub; ctx.font = "13px system-ui"; text(ctx, "Loading furnished Marvis office…", layout.width / 2, layout.height / 2, colors.sub, "center"); return; }
-    drawArchitecture(ctx, layout, this.graph, colors, copy); drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage); drawPantry(ctx, this.atlas, layout, colors, theme, now); drawSmoking(ctx, layout, colors, theme, now); drawRestroom(ctx, this.atlas, layout); drawExtra(ctx, layout, colors, theme);
+    drawArchitecture(ctx, layout, this.graph, colors, copy); drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage, this.requestRedraw); drawPantry(ctx, this.atlas, layout, colors, theme, now); drawSmoking(ctx, layout, colors, theme, now); drawRestroom(ctx, this.atlas, layout); drawExtra(ctx, layout, colors, theme);
     this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: layout.rooms.decision.y + 44, w: 144, h: 107 }]; const stations = [];
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now, this.bots); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; this.advance(actor, now); const seated = isSeatedAtDesk(actor, desk, now); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index], this.bots); drawChairIcon(ctx, desk, bot, index, stations[index], this.bots); });
