@@ -1,5 +1,5 @@
 import { createOfficeLayout, roomSlotPoint } from "./layout.js";
-import { doorwayGraph, shortestPath, travelPlan, positionAt } from "./pathfinding.js";
+import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED } from "./pathfinding.js";
 import { readTheme } from "./theme.js";
 import { SpriteAtlas } from "./sprites.js";
 import { drawOwner } from "./owner-presets.js";
@@ -20,6 +20,9 @@ export const RENDER_PROP_PLAN = Object.freeze({
 });
 export const REQUIRED_PROP_KEYS = Object.freeze([...new Set(Object.values(RENDER_PROP_PLAN).flat())]);
 export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
+export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
+export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
+export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
 
 function rr(ctx, x, y, w, h, radius = 8) { ctx.beginPath(); ctx.roundRect(x, y, w, h, radius); }
 function text(ctx, value, x, y, color, align = "left") { ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(value, x, y); }
@@ -140,31 +143,174 @@ function drawNamePill(ctx, bot, actor, desk, standing, colors) { ctx.save(); ctx
 
 function drawBubble(ctx, bot, actor, layout, count) { const value = count > 3 ? `Needs you +${count - 1}` : `Needs you · #${bot.needsYouItems?.[0]?.number || "?"}`; ctx.save(); ctx.font = "700 10px system-ui"; const width = Math.min(134, ctx.measureText(value).width + 16); const room = layout.rooms.decision; const x = clamp(actor.x - width / 2, room.x + 12, room.x + room.w - width - 12); const y = clamp(actor.y - 92, room.y + 47, room.y + room.h - 55); rr(ctx, x, y, width, 24, 9); ctx.fillStyle = "#dc2626"; ctx.fill(); text(ctx, value, x + width / 2, y + 16, "#fff", "center"); ctx.restore(); return { x, y, w: width, h: 24 }; }
 
+export function isActivelyWalking(actor, now) {
+  return Boolean(actor?.plan?.segments?.length) && Number(now) >= Number(actor.beganAt || 0);
+}
+
+export function isSeatedAtDesk(actor, desk, now) {
+  if (!actor || !desk) return false;
+  if (!actor.plan) return actor.target === desk.id;
+  return Number(now) < Number(actor.beganAt || 0) && actor.originTarget === desk.id;
+}
+
+export function decisionWaitFacing(actorX, ownerCenterX) {
+  if (!Number.isFinite(actorX) || !Number.isFinite(ownerCenterX)) return 1;
+  return actorX < ownerCenterX - 6 ? -1 : 1;
+}
+
+export function resolveActorPose({ bot = {}, actor = {}, zone = "desk", seated = false, walking = false, now = 0, ownerCenterX = null } = {}) {
+  const timeMs = Number(now || 0);
+  if (walking) {
+    const elapsedSeconds = actor?.plan ? Math.max(0, timeMs - Number(actor.beganAt || 0)) / 1000 : timeMs / 1000;
+    const walkFps = actor?.plan?.fps || ANIMATION_FPS.walk;
+    return { state: "walk", frame: elapsedSeconds * walkFps, bobY: 0, facing: actor?.facing === -1 ? -1 : 1 };
+  }
+  if (!seated && (bot.needsDecision || zone === "decision")) {
+    return {
+      state: "walk",
+      frame: 0,
+      bobY: Math.sin((timeMs / 1000) * DECISION_BOB.speed) * DECISION_BOB.amplitude,
+      facing: decisionWaitFacing(actor?.x, ownerCenterX),
+    };
+  }
+  if (!seated && (zone === "coffee" || zone === "smoking")) {
+    return { state: "walk", frame: 0, bobY: 0, facing: 1 };
+  }
+  if (!seated && zone === "treadmill") {
+    return { state: "treadmill", frame: (timeMs / 1000) * ANIMATION_FPS.treadmill, bobY: 0, facing: 1 };
+  }
+  if (zone === "nap") {
+    return { state: "sleep", frame: (timeMs / 1000) * ANIMATION_FPS.sleep, bobY: 0, facing: 1 };
+  }
+  if (seated || bot.state === "working") {
+    return { state: "working", frame: (timeMs / 1000) * ANIMATION_FPS.working, bobY: 0, facing: 1 };
+  }
+  return { state: "standby", frame: (timeMs / 1000) * ANIMATION_FPS.standby, bobY: 0, facing: 1 };
+}
+
+export function stepActor(actor, now) {
+  if (!actor?.plan?.segments?.length || now < actor.beganAt) return actor;
+  const elapsed = Math.max(0, now - actor.beganAt);
+  const current = positionAt(actor.plan, elapsed);
+  if (current) {
+    actor.x = current.x;
+    actor.y = current.y;
+    actor.facing = facingForDelta(current.dx, actor.facing);
+  }
+  if (elapsed >= actor.plan.duration) {
+    const end = actor.plan.segments.at(-1)?.to;
+    if (end) {
+      actor.x = end.x;
+      actor.y = end.y;
+    }
+    actor.plan = null;
+    actor.node = actor.target;
+    actor.originTarget = actor.target;
+    actor.originZone = actor.zone || "desk";
+  }
+  return actor;
+}
+
 function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, seated) {
-  const zone = assignment.zone || "desk"; const walking = Boolean(actor.plan); const state = walking || bot.needsDecision ? "walk" : zone === "treadmill" ? "treadmill" : zone === "nap" ? "sleep" : bot.state === "working" || seated ? "working" : "standby"; const scale = seated ? .56 : layout.mode === "wide" ? .57 : .48; const y = seated ? stationBounds(atlas, desk, isBoss(bot, index)).chairTop + 29 : actor.y + 20; const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, state, actor.x, y, scale, now / 1000 * 7, 1) || { width: 42, height: 62 };
+  const waitingStart = Boolean(actor.plan) && now < Number(actor.beganAt || 0);
+  const zone = waitingStart ? actor.originZone || "desk" : assignment.zone || "desk";
+  const walking = isActivelyWalking(actor, now);
+  const ownerCenterX = layout?.rooms?.decision ? layout.rooms.decision.x + layout.rooms.decision.w / 2 : null;
+  const pose = resolveActorPose({ bot, actor, zone, seated, walking, now, ownerCenterX });
+  const scale = seated ? DESK_SEAT_RENDER.scale : layout.mode === "wide" ? .57 : .48;
+  const y = seated ? stationBounds(atlas, desk, isBoss(bot, index)).chairTop + DESK_SEAT_RENDER.bottomOffset : actor.y + 20 + pose.bobY;
+  const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, pose.state, actor.x, y, scale, pose.frame, pose.facing) || { width: 42, height: 62 };
   if (!seated && zone === "coffee" && !walking) { drawProp(ctx, atlas, "coffee_cup", actor.x - sprite.width * .52, actor.y - sprite.height * .19, scale * .9); ctx.save(); ctx.strokeStyle = "rgba(120,113,108,.42)"; ctx.beginPath(); ctx.moveTo(actor.x - sprite.width * .25, actor.y - sprite.height * .32); ctx.quadraticCurveTo(actor.x - sprite.width * .12, actor.y - sprite.height * .51, actor.x - sprite.width * .2, actor.y - sprite.height * .62); ctx.stroke(); ctx.restore(); }
   if (!seated && zone === "smoking" && !walking) { const x = actor.x - sprite.width * .42; const ySmoke = actor.y - sprite.height * .26; ctx.save(); ctx.strokeStyle = "#f8fafc"; ctx.lineWidth = 2.3; ctx.beginPath(); ctx.moveTo(x, ySmoke); ctx.lineTo(x - 10, ySmoke - 2); ctx.stroke(); ctx.fillStyle = "#f97316"; ctx.beginPath(); ctx.arc(x - 11, ySmoke - 2, 2, 0, Math.PI * 2); ctx.fill(); for (let part = 0; part < 3; part += 1) { const phase = (now / 1000 * .75 + part * .32) % 1; ctx.strokeStyle = `rgba(100,116,139,${.4 * (1 - phase)})`; ctx.beginPath(); ctx.arc(x - 12 - Math.sin(phase * 5 + part) * 4, ySmoke - 5 - phase * 22, 3 + phase * 4, 0, Math.PI * 1.5); ctx.stroke(); } ctx.restore(); }
   if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors);
 }
 
 export class OfficeRenderer {
-  constructor(canvas, callbacks = {}) { this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.callbacks = callbacks; this.atlas = new SpriteAtlas(); this.layout = null; this.graph = null; this.bots = []; this.assignment = {}; this.actors = new Map(); this.hitboxes = []; this.ownerMode = "preset:marvis"; this.ownerImage = ""; this.language = "auto"; this.running = false; this.lastFrame = 0; this.sizeKey = ""; this.resizeTimer = null; this.loop = this.loop.bind(this); this.observer = new ResizeObserver(() => { clearTimeout(this.resizeTimer); this.resizeTimer = setTimeout(() => this.resize(), 60); }); this.observer.observe(canvas.parentElement); this.themeObserver = new MutationObserver(() => this.draw(performance.now())); this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] }); globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => this.draw(performance.now())); document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.running) { this.running = true; requestAnimationFrame(this.loop); } }); this.bind(); }
+  constructor(canvas, callbacks = {}) { this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.callbacks = callbacks; this.atlas = new SpriteAtlas(); this.layout = null; this.graph = null; this.bots = []; this.assignment = {}; this.actors = new Map(); this.hitboxes = []; this.ownerMode = "preset:marvis"; this.ownerImage = ""; this.language = "auto"; this.running = false; this.lastFrame = 0; this.sizeKey = ""; this.resizeTimer = null; this.loop = this.loop.bind(this); const scheduleResize = () => { clearTimeout(this.resizeTimer); this.resizeTimer = setTimeout(() => this.resize(), 60); }; this.observer = new ResizeObserver(scheduleResize); this.observer.observe(canvas.parentElement); if (typeof window !== "undefined") window.addEventListener("resize", scheduleResize); this.themeObserver = new MutationObserver(() => this.draw(performance.now())); this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] }); globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => this.draw(performance.now())); document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.running) { this.running = true; requestAnimationFrame(this.loop); } }); this.bind(); }
   async ready() { await Promise.all([this.atlas.load(), agentIcons.load()]); await agentIcons.preload(["antigravity", "codex", "claude", "pi", "opencode", "cursor", "kimi", "grok", "qwen-code", "cline", "copilot", "droid"], ["#334155", "#f8fafc"]); return this; }
   bind() { const hitAt = (event) => { const rect = this.canvas.getBoundingClientRect(); return [...this.hitboxes].reverse().find((entry) => pointIn(entry, event.clientX - rect.left, event.clientY - rect.top)); }; this.canvas.addEventListener("click", (event) => { const hit = hitAt(event); if (hit?.kind === "owner") this.callbacks.onOwner?.(); else if (hit?.bot) this.callbacks.onBot?.(hit.bot); }); this.canvas.addEventListener("mousemove", (event) => { this.canvas.style.cursor = hitAt(event) ? "pointer" : "default"; }); }
-  update({ bots = [], assignment = {}, ownerMode, ownerImage, language }) { this.bots = bots; this.assignment = assignment; this.ownerMode = ownerMode || this.ownerMode; this.ownerImage = ownerImage || ""; this.language = language || this.language; if (this.layout) this.placeActors(); this.resize(); }
-  resize() { const width = Math.max(320, this.canvas.parentElement?.clientWidth || 320); const sizeKey = `${width}:${this.bots.length}`; if (sizeKey === this.sizeKey) { this.draw(performance.now()); return; } this.sizeKey = sizeKey; this.layout = createOfficeLayout(width, this.bots.length); this.graph = doorwayGraph(this.layout); const ratio = Math.min(window.devicePixelRatio || 1, 2); this.canvas.width = Math.round(width * ratio); this.canvas.height = Math.round(this.layout.height * ratio); this.canvas.style.height = `${this.layout.height}px`; this.ctx.setTransform(ratio, 0, 0, ratio, 0, 0); this.placeActors(); this.draw(performance.now()); if (!this.running && !document.hidden) { this.running = true; requestAnimationFrame(this.loop); } }
-  placeActors() { if (!this.layout || !this.graph) return; for (const [index, bot] of this.bots.entries()) { const desk = this.layout.desks[index]; if (!desk) continue; const assignment = this.assignment[bot.id] || {}; const target = ZONE_DEST[assignment.zone] || desk.id; const slot = roomSlotPoint(this.layout, assignment.zone, assignment.slot || 0); const actor = this.actors.get(bot.id) || { x: slot?.x || desk.x, y: slot?.y || desk.y + 8, target, plan: null, beganAt: 0 }; if (actor.target !== target) { const path = shortestPath(this.graph, this.nearestNode(actor.x, actor.y) || desk.id, target); actor.plan = path ? travelPlan(path, 95) : null; actor.beganAt = performance.now() + Number(assignment.stagger || 0); actor.target = target; } if (!actor.plan && actor.target === desk.id) { actor.x = desk.x; actor.y = desk.y + 8; } if (!actor.plan && actor.target !== desk.id && slot) { actor.x = slot.x; actor.y = slot.y; } this.actors.set(bot.id, actor); } }
+  update({ bots = [], assignment = {}, ownerMode, ownerImage, language }) { this.bots = bots; this.assignment = assignment; this.ownerMode = ownerMode || this.ownerMode; this.ownerImage = ownerImage || ""; this.language = language || this.language; if (this.layout) this.placeActors(false); this.resize(); }
+  resize() {
+    const width = Math.max(320, this.canvas.parentElement?.clientWidth || 320);
+    const offsetTop = this.canvas.parentElement?.offsetTop || 0;
+    const availableHeight = typeof window !== "undefined" && window.innerHeight ? Math.max(0, Math.round(window.innerHeight - offsetTop - 10)) : 0;
+    const sizeKey = `${width}:${availableHeight}:${this.bots.length}`;
+    if (sizeKey === this.sizeKey) { this.draw(performance.now()); return; }
+    this.sizeKey = sizeKey;
+    const resized = Boolean(this.layout);
+    this.layout = createOfficeLayout(width, this.bots.length, { availableHeight });
+    this.graph = doorwayGraph(this.layout);
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(width * ratio);
+    this.canvas.height = Math.round(this.layout.height * ratio);
+    this.canvas.style.height = `${this.layout.height}px`;
+    this.ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    this.placeActors(resized);
+    this.draw(performance.now());
+    if (!this.running && !document.hidden) { this.running = true; requestAnimationFrame(this.loop); }
+  }
+  placeActors(resized = false) {
+    if (!this.layout || !this.graph) return;
+    const now = performance.now();
+    for (const [index, bot] of this.bots.entries()) {
+      const desk = this.layout.desks[index];
+      if (!desk) continue;
+      const assignment = this.assignment[bot.id] || {};
+      const zone = assignment.zone || "desk";
+      const target = ZONE_DEST[zone] || desk.id;
+      const slot = roomSlotPoint(this.layout, zone, assignment.slot || 0);
+      const dest = slot ? { x: Math.round(slot.x), y: Math.round(slot.y) } : { x: Math.round(desk.x), y: Math.round(desk.y) };
+      const destId = `${target}:${zone}:${assignment.slot || 0}`;
+      const actor = this.actors.get(bot.id) || {
+        x: dest.x, y: dest.y, target, zone, destId, node: target, originTarget: target, originZone: zone, plan: null, beganAt: 0, facing: 1,
+      };
+      if (actor.destId !== destId) {
+        if (!actor.plan) { actor.originTarget = actor.target; actor.originZone = actor.zone || "desk"; }
+        else if (now >= actor.beganAt) { actor.originTarget = null; actor.originZone = "desk"; }
+        const fromNode = (!actor.plan || now < actor.beganAt) && actor.node && this.graph.nodes[actor.node] ? actor.node : this.nearestNode(actor.x, actor.y) || desk.id;
+        const path = routeToPoint(this.graph, actor, fromNode, target, dest);
+        const plan = path ? travelPlan(path, WALK_SPEED) : null;
+        actor.plan = plan?.segments?.length ? plan : null;
+        actor.beganAt = now + Number(assignment.stagger || 0);
+        actor.target = target;
+        actor.zone = zone;
+        actor.destId = destId;
+        if (!actor.plan) {
+          actor.x = dest.x; actor.y = dest.y; actor.node = target; actor.originTarget = target; actor.originZone = zone;
+        }
+      } else if (!actor.plan) {
+        actor.x = dest.x; actor.y = dest.y; actor.node = target; actor.originTarget = target; actor.originZone = zone;
+      } else if (resized && actor.plan) {
+        const fromNode = this.nearestNode(actor.x, actor.y) || desk.id;
+        const path = routeToPoint(this.graph, actor, fromNode, target, dest);
+        const plan = path ? travelPlan(path, WALK_SPEED) : null;
+        actor.plan = plan?.segments?.length ? plan : null;
+        actor.beganAt = Math.max(now, actor.beganAt);
+        if (!actor.plan) {
+          actor.x = dest.x; actor.y = dest.y; actor.node = target; actor.originTarget = target; actor.originZone = zone;
+        }
+      }
+      this.actors.set(bot.id, actor);
+    }
+  }
   nearestNode(x, y) { let nearest = null; let distance = Infinity; for (const [name, node] of Object.entries(this.graph.nodes)) { const next = Math.hypot(node.x - x, node.y - y); if (next < distance) { nearest = name; distance = next; } } return nearest; }
-  loop(now) { if (document.hidden) { this.running = false; return; } const active = this.bots.some((bot) => this.actors.get(bot.id)?.plan); if (now - this.lastFrame >= (active ? 1000 / 30 : 125)) { this.lastFrame = now; this.draw(now); } requestAnimationFrame(this.loop); }
-  advance(actor, assignment, desk, now) { if (!actor.plan || now < actor.beganAt) return; const elapsed = now - actor.beganAt; const current = positionAt(actor.plan, elapsed); if (current) { actor.x = current.x; actor.y = current.y; } if (elapsed >= actor.plan.duration) { actor.plan = null; const slot = roomSlotPoint(this.layout, assignment.zone, assignment.slot || 0); if (slot) { actor.x = slot.x; actor.y = slot.y; } else { actor.x = desk.x; actor.y = desk.y + 8; } } }
+  loop(now) {
+    if (document.hidden) { this.running = false; return; }
+    const active = this.bots.some((bot) => Boolean(this.actors.get(bot.id)?.plan) || this.assignment[bot.id]?.zone === "treadmill" || Boolean(bot.needsDecision));
+    if (now - this.lastFrame >= (active ? 1000 / 30 : 125)) { this.lastFrame = now; this.draw(now); }
+    requestAnimationFrame(this.loop);
+  }
+  advance(actor, now) { stepActor(actor, now); }
   draw(now) {
     if (!this.layout) return; const ctx = this.ctx; const theme = readTheme(); const colors = palette(theme); const layout = this.layout; const copy = strings(this.language); ctx.clearRect(0, 0, layout.width, layout.height); ctx.fillStyle = theme.bg; ctx.fillRect(0, 0, layout.width, layout.height);
     if (!this.atlas.meta || !this.atlas.props.complete || !this.atlas.chars.complete) { ctx.fillStyle = colors.sub; ctx.font = "13px system-ui"; text(ctx, "Loading furnished Marvis office…", layout.width / 2, layout.height / 2, colors.sub, "center"); return; }
     drawArchitecture(ctx, layout, this.graph, colors, copy); drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage); drawPantry(ctx, this.atlas, layout, colors, theme, now); drawSmoking(ctx, layout, colors, theme, now); drawRestroom(ctx, this.atlas, layout); drawExtra(ctx, layout, colors, theme);
     this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: layout.rooms.decision.y + 44, w: 144, h: 107 }]; const stations = [];
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; const assignment = this.assignment[bot.id] || {}; this.advance(actor, assignment, desk, now); const seated = !actor.plan && actor.target === desk.id; if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index]); drawChairIcon(ctx, desk, bot, index, stations[index]); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor || (!actor.plan && actor.target === desk.id)) return; const assignment = this.assignment[bot.id] || {}; const visible = !actor.plan ? roomSlotPoint(layout, assignment.zone, assignment.slot || 0) || actor : actor; drawActor(ctx, this.atlas, bot, index, visible, desk, assignment, layout, theme, colors, now, false); const bubble = bot.needsDecision ? drawBubble(ctx, bot, visible, layout, bot.decisionCount) : null; for (const target of hitTargets(desk, visible, bubble)) this.hitboxes.push({ ...target, bot }); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (desk && actor && !actor.plan && actor.target === desk.id) for (const target of hitTargets(desk, actor)) this.hitboxes.push({ ...target, bot }); });
+    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; this.advance(actor, now); const seated = isSeatedAtDesk(actor, desk, now); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index]); drawChairIcon(ctx, desk, bot, index, stations[index]); });
+    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor || isSeatedAtDesk(actor, desk, now)) return; const assignment = assignmentFallback(this.assignment, bot); drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false); const bubble = bot.needsDecision ? drawBubble(ctx, bot, actor, layout, bot.decisionCount) : null; for (const target of hitTargets(desk, actor, bubble)) this.hitboxes.push({ ...target, bot }); });
+    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (desk && actor && isSeatedAtDesk(actor, desk, now)) for (const target of hitTargets(desk, actor)) this.hitboxes.push({ ...target, bot }); });
   }
 }
+
+function assignmentFallback(assignments, bot) { return assignments?.[bot.id] || {}; }

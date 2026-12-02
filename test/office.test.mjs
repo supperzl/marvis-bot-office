@@ -2,13 +2,43 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildOfficeSnapshot, parseAskFromEvents } from "../worker/orca-data.mjs";
 import { buildDecisionArgs } from "../worker/main.mjs";
-import { createOfficeLayout, roomSlotPoint } from "../panel/layout.js";
+import { createOfficeLayout, DESK_GRID_CONFIG, roomSlotPoint } from "../panel/layout.js";
 import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
-import { doorwayGraph, hitsSolidWall, intersectsRect, isOrthogonalPath, routeNodes, shortestPath, travelPlan } from "../panel/pathfinding.js";
+import {
+  doorwayGraph,
+  facingForDelta,
+  hitsSolidWall,
+  intersectsRect,
+  isOrthogonalPath,
+  positionAt,
+  routeNodes,
+  routeToPoint,
+  shortestPath,
+  travelPlan,
+  WALK_FPS,
+  WALK_SPEED,
+  WALK_SPEED_MAX,
+  WALK_SPEED_MIN,
+} from "../panel/pathfinding.js";
 import { resolveAgentIcon } from "../panel/agent-icons.js";
 import { contrastRatio, parseCssRgb, rgbFromCss, themeFromColors } from "../panel/theme.js";
 import { readFileSync } from "node:fs";
-import { DEFAULT_SCARVES, hitTargets, OCCUPIED_STATION_RENDER_PLAN, RENDER_PROP_PLAN, REQUIRED_PROP_KEYS, scarfFor } from "../panel/renderer.js";
+import {
+  ANIMATION_FPS,
+  DECISION_BOB,
+  decisionWaitFacing,
+  DEFAULT_SCARVES,
+  DESK_SEAT_RENDER,
+  hitTargets,
+  isActivelyWalking,
+  isSeatedAtDesk,
+  OCCUPIED_STATION_RENDER_PLAN,
+  RENDER_PROP_PLAN,
+  REQUIRED_PROP_KEYS,
+  resolveActorPose,
+  scarfFor,
+  stepActor,
+} from "../panel/renderer.js";
 import { tintedSheetKey } from "../panel/sprites.js";
 import { OWNER_PRESETS } from "../panel/owner-presets.js";
 
@@ -68,9 +98,144 @@ test("wide desk to smoking uses lounge and smoking door chain, never restroom", 
   assert.ok(!names.includes("door_restroom")); assert.equal(intersectsRect(route, layout.rooms.restroom), false);
 });
 
-test("walking plan holds 95 px/s with a seven FPS sprite cadence and tiny-turn floor", () => {
-  const plan = travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 4 }], 95);
-  assert.equal(plan.speed, 95); assert.equal(plan.fps, 7); assert.equal(plan.segments[0].duration, Math.round(100 / 95 * 1000)); assert.equal(plan.segments[1].duration, 180);
+test("walking plan uses calm 55 px/s speed, 4.2-4.5 walk FPS, tiny-turn floor, and distinct treadmill speed", () => {
+  assert.ok(WALK_SPEED >= 50 && WALK_SPEED <= 58, `expected WALK_SPEED in 50..58, got ${WALK_SPEED}`);
+  assert.equal(WALK_SPEED, 55);
+  assert.ok(WALK_FPS >= 4.2 && WALK_FPS <= 4.5, `expected WALK_FPS in 4.2..4.5, got ${WALK_FPS}`);
+  assert.ok(ANIMATION_FPS.treadmill >= 9 && ANIMATION_FPS.treadmill <= 10, `expected treadmill FPS in 9..10, got ${ANIMATION_FPS.treadmill}`);
+  assert.ok(ANIMATION_FPS.treadmill > WALK_FPS * 2);
+
+  const plan = travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 4 }]);
+  assert.equal(plan.speed, 55);
+  assert.equal(plan.fps, WALK_FPS);
+  assert.equal(plan.segments[0].duration, Math.round(100 / 55 * 1000));
+  assert.equal(plan.segments[1].duration, 180);
+
+  assert.equal(travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }], 10).speed, WALK_SPEED_MIN);
+  assert.equal(travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }], 999).speed, WALK_SPEED_MAX);
+
+  const walkPose = resolveActorPose({
+    actor: { plan, beganAt: 1000, facing: -1 },
+    zone: "decision",
+    walking: true,
+    now: 2000,
+  });
+  const treadmillPose = resolveActorPose({ zone: "treadmill", now: 2000 });
+  assert.equal(walkPose.state, "walk");
+  assert.equal(walkPose.frame, WALK_FPS);
+  assert.equal(walkPose.facing, -1);
+  assert.equal(treadmillPose.state, "treadmill");
+  assert.equal(treadmillPose.frame, 2 * ANIMATION_FPS.treadmill);
+});
+
+test("directional facing flips right, unflipped left, and holds steady on vertical segments", () => {
+  assert.equal(facingForDelta(5, 1), -1);
+  assert.equal(facingForDelta(-5, -1), 1);
+  assert.equal(facingForDelta(0.4, -1), -1);
+  assert.equal(facingForDelta(-0.4, 1), 1);
+
+  const plan = travelPlan([
+    { x: 0, y: 0 },
+    { x: 80, y: 0 },
+    { x: 80, y: 60 },
+    { x: 10, y: 60 },
+    { x: 10, y: 10 },
+  ]);
+  const [segRight, segDown, segLeft, segUp] = plan.segments;
+  const pRight = positionAt(plan, segRight.duration * 0.5);
+  assert.ok(pRight.dx > 0.5);
+  assert.deepEqual(pRight.dir, { x: 1, y: 0 });
+
+  const actor = { x: 0, y: 0, facing: 1, target: "dest", zone: "coffee", plan, beganAt: 100 };
+  stepActor(actor, 100 + segRight.duration * 0.5);
+  assert.equal(actor.facing, -1);
+
+  const tDown = 100 + segRight.duration + segDown.duration * 0.5;
+  assert.equal(positionAt(plan, tDown - 100).dx, 0);
+  stepActor(actor, tDown);
+  assert.equal(actor.facing, -1);
+
+  const tLeft = 100 + segRight.duration + segDown.duration + segLeft.duration * 0.5;
+  assert.ok(positionAt(plan, tLeft - 100).dx < -0.5);
+  stepActor(actor, tLeft);
+  assert.equal(actor.facing, 1);
+
+  const tUp = 100 + segRight.duration + segDown.duration + segLeft.duration + segUp.duration * 0.5;
+  assert.equal(positionAt(plan, tUp - 100).dx, 0);
+  stepActor(actor, tUp);
+  assert.equal(actor.facing, 1);
+});
+
+test("decision arrival stands on walk_0 without running in place and routes continuously from hub to slot", () => {
+  const layout = createOfficeLayout(1040, 6);
+  const graph = doorwayGraph(layout);
+  const desk = layout.desks[0];
+  const ownerCenterX = layout.rooms.decision.x + layout.rooms.decision.w / 2;
+
+  for (const [mode, width, count] of [["wide", 1040, 6], ["narrow", 480, 6]]) {
+    const modeLayout = createOfficeLayout(width, count);
+    const modeGraph = doorwayGraph(modeLayout);
+    const modeDesk = modeLayout.desks[0];
+    for (const [zone, node] of [["decision", "decision_hub"], ["coffee", "coffee"], ["sofa", "lounge_hub"], ["smoking", "smoking_hub"]]) {
+      const slot = roomSlotPoint(modeLayout, zone, 0);
+      const toSlot = routeToPoint(modeGraph, modeDesk, modeDesk.id, node, slot);
+      assert.ok(toSlot, `${mode} desk -> ${zone} slot missing`);
+      assert.ok(isOrthogonalPath(toSlot), `${mode} desk -> ${zone} slot not orthogonal`);
+      assert.equal(hitsSolidWall(modeGraph, toSlot), false, `${mode} desk -> ${zone} slot hits solid wall`);
+      assert.equal(intersectsRect(toSlot, modeLayout.rooms.restroom), false, `${mode} desk -> ${zone} slot crosses restroom`);
+      assert.deepEqual(toSlot.at(-1), { x: Math.round(slot.x), y: Math.round(slot.y) });
+
+      const backDesk = routeToPoint(modeGraph, slot, node, modeDesk.id, modeDesk);
+      assert.ok(backDesk, `${mode} ${zone} slot -> desk missing`);
+      assert.ok(isOrthogonalPath(backDesk), `${mode} ${zone} slot -> desk not orthogonal`);
+      assert.equal(hitsSolidWall(modeGraph, backDesk), false, `${mode} ${zone} slot -> desk hits solid wall`);
+      assert.deepEqual(backDesk.at(-1), { x: Math.round(modeDesk.x), y: Math.round(modeDesk.y) });
+    }
+  }
+
+  const slot = roomSlotPoint(layout, "decision", 0);
+  const path = routeToPoint(graph, desk, desk.id, "decision_hub", slot);
+  const plan = travelPlan(path, WALK_SPEED);
+  const actor = {
+    x: Math.round(desk.x),
+    y: Math.round(desk.y),
+    facing: 1,
+    target: "decision_hub",
+    zone: "decision",
+    originTarget: desk.id,
+    originZone: "desk",
+    plan,
+    beganAt: 1000,
+  };
+
+  assert.equal(isActivelyWalking(actor, 500), false);
+  assert.equal(isSeatedAtDesk(actor, desk, 500), true);
+
+  assert.equal(isActivelyWalking(actor, 1500), true);
+  stepActor(actor, 1500);
+  assert.ok(actor.plan);
+
+  stepActor(actor, 1000 + plan.duration);
+  assert.equal(actor.plan, null);
+  assert.equal(isActivelyWalking(actor, 1000 + plan.duration), false);
+  assert.deepEqual({ x: actor.x, y: actor.y }, { x: Math.round(slot.x), y: Math.round(slot.y) });
+
+  const poses = [0, 500, 1400, 5000].map((t) => resolveActorPose({
+    bot: { needsDecision: true, state: "blocked" },
+    actor,
+    zone: "decision",
+    seated: false,
+    walking: false,
+    now: t,
+    ownerCenterX,
+  }));
+  for (const pose of poses) {
+    assert.equal(pose.state, "walk");
+    assert.equal(pose.frame, 0);
+    assert.ok(Math.abs(pose.bobY) <= DECISION_BOB.amplitude);
+    assert.equal(pose.facing, -1);
+  }
+  assert.equal(decisionWaitFacing(ownerCenterX + 50, ownerCenterX), 1);
 });
 
 test("official bundled model icon aliases never fall back", () => {
@@ -101,6 +266,46 @@ test("responsive layout keeps all rooms in bounds and only uses three desks with
   assert.equal(createOfficeLayout(651, 7).mode, "narrow");
   assert.equal(createOfficeLayout(700, 7).deskColumns, 2);
   assert.equal(createOfficeLayout(1000, 7).deskColumns, 3);
+});
+
+test("wide 6-bot desk grid fills useful office height evenly and graph desk nodes match desk coordinates", () => {
+  for (const options of [{}, { availableHeight: 820 }]) {
+    const layout = createOfficeLayout(1040, 6, options);
+    const graph = doorwayGraph(layout);
+    const office = layout.rooms.office;
+    const leftBottom = layout.rooms.restroom.y + layout.rooms.restroom.h - layout.rooms.decision.y;
+    assert.equal(layout.deskColumns, 2);
+    assert.equal(layout.desks.length, 6);
+    assert.equal(office.h, leftBottom);
+
+    const rowYs = [0, 1, 2].map((row) => layout.desks[row * 2].y);
+    const gap01 = rowYs[1] - rowYs[0];
+    const gap12 = rowYs[2] - rowYs[1];
+    assert.ok(Math.abs(gap01 - gap12) < 1e-6, `unequal row gaps: ${gap01} vs ${gap12}`);
+    assert.ok(gap01 >= DESK_GRID_CONFIG.minCellHeight && gap01 <= DESK_GRID_CONFIG.maxCellHeight);
+
+    const innerH = office.h - DESK_GRID_CONFIG.topPadding - DESK_GRID_CONFIG.bottomPadding;
+    const span = rowYs[2] - rowYs[0];
+    assert.ok(span / office.h >= 0.55, `span ${span} too small for office height ${office.h}`);
+    assert.ok(span / innerH >= 0.6, `span ${span} too small for inner height ${innerH}`);
+
+    for (const desk of layout.desks) {
+      assert.deepEqual(graph.nodes[desk.id], { x: Math.round(desk.x), y: Math.round(desk.y) });
+      assert.deepEqual(graph.nodes[`${desk.id}:front`], { x: Math.round(desk.front.x), y: Math.round(desk.front.y) });
+      assert.deepEqual(graph.nodes[`${desk.id}:side`], { x: Math.round(desk.side.x), y: Math.round(desk.side.y) });
+    }
+  }
+
+  const narrow = createOfficeLayout(480, 6);
+  const narrowGraph = doorwayGraph(narrow);
+  for (const desk of narrow.desks) {
+    assert.deepEqual(narrowGraph.nodes[desk.id], { x: Math.round(desk.x), y: Math.round(desk.y) });
+  }
+
+  const crowded = createOfficeLayout(1040, 16);
+  assert.equal(crowded.deskColumns, 3);
+  assert.ok(crowded.rooms.office.h > 900);
+  assert.ok(crowded.desks[3].y - crowded.desks[0].y >= DESK_GRID_CONFIG.minCellHeight);
 });
 
 test("room slots fan out coffee smoking sofa and decision queues", () => {
@@ -135,9 +340,36 @@ test("occupied stations render character before chair and icon", () => {
   assert.deepEqual(OCCUPIED_STATION_RENDER_PLAN, ["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
   assert.ok(OCCUPIED_STATION_RENDER_PLAN.indexOf("character") < OCCUPIED_STATION_RENDER_PLAN.indexOf("chair"));
   assert.ok(OCCUPIED_STATION_RENDER_PLAN.indexOf("chair") < OCCUPIED_STATION_RENDER_PLAN.indexOf("agentIcon"));
+  assert.deepEqual(DESK_SEAT_RENDER, { scale: .68, bottomOffset: 8 });
   const renderer = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
   assert.match(renderer, /if \(seated\) drawActor\([^;]+\); drawChair\([^;]+\); drawChairIcon\([^;]+\);/);
   assert.match(renderer, /Math\.round\(bounds\.scale \* 52\)/);
+  assert.match(renderer, /stationBounds\(atlas, desk, isBoss\(bot, index\)\)\.chairTop \+ DESK_SEAT_RENDER\.bottomOffset/);
+});
+
+test("action-frame resolver uses full standing walk_0 for coffee and smoking while keeping seated desk and sofa poses", () => {
+  const coffeePose = resolveActorPose({ zone: "coffee", seated: false, walking: false, now: 4321 });
+  const smokingPose = resolveActorPose({ zone: "smoking", seated: false, walking: false, now: 8765 });
+  const deskWorkingPose = resolveActorPose({ bot: { state: "working" }, zone: "desk", seated: true, walking: false, now: 2000 });
+  const deskIdleSeatedPose = resolveActorPose({ bot: { state: "idle" }, zone: "standby", seated: true, walking: false, now: 2000 });
+  const sofaPose = resolveActorPose({ zone: "sofa", seated: false, walking: false, now: 2000 });
+  const washroomPose = resolveActorPose({ zone: "washroom", seated: false, walking: false, now: 2000 });
+  const napPose = resolveActorPose({ zone: "nap", seated: true, walking: false, now: 2000 });
+  const decisionPose = resolveActorPose({ bot: { needsDecision: true }, actor: { x: 100 }, zone: "decision", seated: false, walking: false, now: 1200, ownerCenterX: 180 });
+  const treadmillPose = resolveActorPose({ zone: "treadmill", seated: false, walking: false, now: 1000 });
+
+  assert.deepEqual(coffeePose, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+  assert.deepEqual(smokingPose, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+  assert.equal(deskWorkingPose.state, "working");
+  assert.equal(deskIdleSeatedPose.state, "working");
+  assert.equal(sofaPose.state, "standby");
+  assert.equal(washroomPose.state, "standby");
+  assert.equal(napPose.state, "sleep");
+  assert.equal(decisionPose.state, "walk");
+  assert.equal(decisionPose.frame, 0);
+  assert.equal(decisionPose.facing, -1);
+  assert.equal(treadmillPose.state, "treadmill");
+  assert.equal(treadmillPose.frame, ANIMATION_FPS.treadmill);
 });
 
 test("scarf tint cache is keyed by color and recoloring is not red-only", () => {
