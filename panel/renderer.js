@@ -9,7 +9,8 @@ import { strings } from "./i18n.js";
 const ZONE_DEST = { decision: "decision_hub", coffee: "coffee", smoking: "smoking_hub", sofa: "lounge_hub", treadmill: "treadmill", washroom: "restroom_hub", nap: null, desk: null, standby: null };
 const ACTOR_BOX = { w: 84, h: 96 };
 const DESK_BOX = { w: 108, h: 102 };
-const SCARVES = ["#e51400", "#00bccf", "#ffca00", "#6625ff", "#69aa66", "#e85d9e", "#14b8a6", "#f97316", "#3b82f6", "#a855f7", "#84cc16", "#f43f5e"];
+// Stable sequence colors cycle only after the first eight unique Bot assignments.
+export const DEFAULT_SCARVES = Object.freeze(["#e53935", "#00a7c4", "#e6a700", "#7c3aed", "#16a34a", "#db2777", "#0f8b8d", "#ea580c", "#2563eb", "#9333ea", "#65a30d", "#e11d48"]);
 
 // Kept as data and consumed by the live draw helpers below so coverage can verify atlas-backed furniture, not placeholders.
 export const RENDER_PROP_PLAN = Object.freeze({
@@ -18,6 +19,7 @@ export const RENDER_PROP_PLAN = Object.freeze({
   leisure: ["water_bar", "treadmill", "toilet", "coffee_cup"],
 });
 export const REQUIRED_PROP_KEYS = Object.freeze([...new Set(Object.values(RENDER_PROP_PLAN).flat())]);
+export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
 
 function rr(ctx, x, y, w, h, radius = 8) { ctx.beginPath(); ctx.roundRect(x, y, w, h, radius); }
 function text(ctx, value, x, y, color, align = "left") { ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(value, x, y); }
@@ -25,8 +27,7 @@ function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); 
 function pointIn(rect, x, y) { return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; }
 function propFrame(atlas, key, scale = 1) { const frame = atlas.meta?.props?.[key] || [0, 0, 0, 0]; return { w: frame[2] * scale, h: frame[3] * scale }; }
 function isBoss(bot, index) { return Boolean(bot?.isBoss) || index === 0; }
-function hash(value) { let number = 2166136261; for (const char of String(value || "")) number = Math.imul(number ^ char.charCodeAt(0), 16777619); return number >>> 0; }
-export function scarfFor(bot, index = 0) { return bot?.scarf || SCARVES[(hash(bot?.id || bot?.name) + index) % SCARVES.length]; }
+export function scarfFor(bot, index = 0) { return bot?.scarf || DEFAULT_SCARVES[index % DEFAULT_SCARVES.length]; }
 
 export function hitTargets(desk, actor, bubble = null) {
   const targets = [
@@ -132,7 +133,8 @@ function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now) {
   ctx.save(); ctx.font = "650 10px system-ui"; text(ctx, bot.name, desk.x + 4, bounds.screenY - 9, colors.fg, "center"); ctx.beginPath(); ctx.arc(desk.x - ctx.measureText(bot.name).width / 2 - 5, bounds.screenY - 13, 3, 0, Math.PI * 2); ctx.fillStyle = scarfFor(bot, index); ctx.fill(); ctx.restore(); return bounds;
 }
 
-function drawChair(ctx, atlas, desk, bot, index, bounds) { const boss = isBoss(bot, index); const key = boss ? "chair_boss" : "chair"; drawProp(ctx, atlas, key, desk.x - bounds.chairSize.w / 2, bounds.chairTop, bounds.scale); const iconY = bounds.chairTop + bounds.chairSize.h * (boss ? .58 : .54); agentIcons.draw(ctx, bot.engine, desk.x, iconY, Math.max(13, bounds.scale * 34), { color: boss ? "#f8fafc" : "#334155", surface: "transparent" }); }
+function drawChair(ctx, atlas, desk, bot, index, bounds) { const boss = isBoss(bot, index); const key = boss ? "chair_boss" : "chair"; drawProp(ctx, atlas, key, desk.x - bounds.chairSize.w / 2, bounds.chairTop, bounds.scale); }
+function drawChairIcon(ctx, desk, bot, index, bounds) { const boss = isBoss(bot, index); const iconY = bounds.chairTop + bounds.chairSize.h * (boss ? .58 : .54); agentIcons.draw(ctx, bot.engine, desk.x, iconY, Math.round(bounds.scale * 52), { color: boss ? "#f8fafc" : "#334155", surface: "transparent" }); }
 
 function drawNamePill(ctx, bot, actor, desk, standing, colors) { ctx.save(); ctx.font = "650 10px system-ui"; const width = ctx.measureText(bot.name).width + 16; const y = standing ? actor.y + 25 : desk.y + 65; rr(ctx, actor.x - width / 2, y, width, 18, 9); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); text(ctx, bot.name, actor.x, y + 12.5, colors.fg, "center"); ctx.restore(); }
 
@@ -161,7 +163,7 @@ export class OfficeRenderer {
     drawArchitecture(ctx, layout, this.graph, colors, copy); drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage); drawPantry(ctx, this.atlas, layout, colors, theme, now); drawSmoking(ctx, layout, colors, theme, now); drawRestroom(ctx, this.atlas, layout); drawExtra(ctx, layout, colors, theme);
     this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: layout.rooms.decision.y + 44, w: 144, h: 107 }]; const stations = [];
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; const assignment = this.assignment[bot.id] || {}; this.advance(actor, assignment, desk, now); const seated = !actor.plan && actor.target === desk.id; drawChair(ctx, this.atlas, desk, bot, index, stations[index]); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, true); });
+    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; const assignment = this.assignment[bot.id] || {}; this.advance(actor, assignment, desk, now); const seated = !actor.plan && actor.target === desk.id; if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index]); drawChairIcon(ctx, desk, bot, index, stations[index]); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor || (!actor.plan && actor.target === desk.id)) return; const assignment = this.assignment[bot.id] || {}; const visible = !actor.plan ? roomSlotPoint(layout, assignment.zone, assignment.slot || 0) || actor : actor; drawActor(ctx, this.atlas, bot, index, visible, desk, assignment, layout, theme, colors, now, false); const bubble = bot.needsDecision ? drawBubble(ctx, bot, visible, layout, bot.decisionCount) : null; for (const target of hitTargets(desk, visible, bubble)) this.hitboxes.push({ ...target, bot }); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (desk && actor && !actor.plan && actor.target === desk.id) for (const target of hitTargets(desk, actor)) this.hitboxes.push({ ...target, bot }); });
   }

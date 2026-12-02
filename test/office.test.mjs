@@ -8,7 +8,7 @@ import { doorwayGraph, hitsSolidWall, intersectsRect, isOrthogonalPath, routeNod
 import { resolveAgentIcon } from "../panel/agent-icons.js";
 import { contrastRatio, parseCssRgb, rgbFromCss, themeFromColors } from "../panel/theme.js";
 import { readFileSync } from "node:fs";
-import { hitTargets, RENDER_PROP_PLAN, REQUIRED_PROP_KEYS, scarfFor } from "../panel/renderer.js";
+import { DEFAULT_SCARVES, hitTargets, OCCUPIED_STATION_RENDER_PLAN, RENDER_PROP_PLAN, REQUIRED_PROP_KEYS, scarfFor } from "../panel/renderer.js";
 import { tintedSheetKey } from "../panel/sprites.js";
 import { OWNER_PRESETS } from "../panel/owner-presets.js";
 
@@ -131,6 +131,15 @@ test("live furnished renderer routes required atlas props through the production
   assert.match(renderer, /const shadowKey = boss \? "shadow_boss" : "shadow"/);
 });
 
+test("occupied stations render character before chair and icon", () => {
+  assert.deepEqual(OCCUPIED_STATION_RENDER_PLAN, ["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
+  assert.ok(OCCUPIED_STATION_RENDER_PLAN.indexOf("character") < OCCUPIED_STATION_RENDER_PLAN.indexOf("chair"));
+  assert.ok(OCCUPIED_STATION_RENDER_PLAN.indexOf("chair") < OCCUPIED_STATION_RENDER_PLAN.indexOf("agentIcon"));
+  const renderer = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
+  assert.match(renderer, /if \(seated\) drawActor\([^;]+\); drawChair\([^;]+\); drawChairIcon\([^;]+\);/);
+  assert.match(renderer, /Math\.round\(bounds\.scale \* 52\)/);
+});
+
 test("scarf tint cache is keyed by color and recoloring is not red-only", () => {
   const teal = "#00bccf"; const violet = "#6625ff";
   assert.notEqual(tintedSheetKey(teal, false), tintedSheetKey(violet, false));
@@ -141,6 +150,14 @@ test("scarf tint cache is keyed by color and recoloring is not red-only", () => 
   assert.match(sprites, /pixels\.data\[index\] = Math\.round\(tr \* factor\)/);
   assert.match(sprites, /pixels\.data\[index \+ 1\] = Math\.round\(tg \* factor\)/);
   assert.match(sprites, /pixels\.data\[index \+ 2\] = Math\.round\(tb \* factor\)/);
+});
+
+test("default scarf sequence is unique before cycling and uses distinct tint cache keys", () => {
+  const scarves = Array.from({ length: 8 }, (_, index) => scarfFor({ id: `bot-${index}` }, index));
+  assert.deepEqual(scarves, DEFAULT_SCARVES.slice(0, 8));
+  assert.equal(new Set(scarves).size, 8);
+  assert.equal(scarfFor({ id: "bot-12" }, DEFAULT_SCARVES.length), DEFAULT_SCARVES[0]);
+  assert.notEqual(tintedSheetKey(scarves[0], false), tintedSheetKey(scarves[1], false));
 });
 
 test("owner selector retains all ten furnished decision-room presets", () => {
