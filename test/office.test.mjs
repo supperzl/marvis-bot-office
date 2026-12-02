@@ -7,7 +7,10 @@ import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import { doorwayGraph, hitsSolidWall, intersectsRect, isOrthogonalPath, routeNodes, shortestPath, travelPlan } from "../panel/pathfinding.js";
 import { resolveAgentIcon } from "../panel/agent-icons.js";
 import { contrastRatio, parseCssRgb, rgbFromCss, themeFromColors } from "../panel/theme.js";
-import { hitTargets } from "../panel/renderer.js";
+import { readFileSync } from "node:fs";
+import { hitTargets, RENDER_PROP_PLAN, REQUIRED_PROP_KEYS, scarfFor } from "../panel/renderer.js";
+import { tintedSheetKey } from "../panel/sprites.js";
+import { OWNER_PRESETS } from "../panel/owner-presets.js";
 
 test("snapshot parsing prioritizes Needs-you and preserves item context", () => {
   const asks = new Map([["软件开发", [{ number: 8, title: "Release", ask: { context: "Ship it", questions: [{ prompt: "Ship?", recommended: 0, options: [{ label: "Yes", detail: "" }] }] } }]]]);
@@ -113,4 +116,33 @@ test("desk and actor hit targets stay compact and separate", () => {
   const targets = hitTargets({ x: 220, y: 180 }, { x: 420, y: 250 }, { x: 385, y: 140, w: 70, h: 24 });
   assert.deepEqual(targets.map((target) => [target.kind, target.w, target.h]), [["desk", 108, 102], ["actor", 84, 96], ["bubble", 70, 24]]);
   assert.ok(targets[0].x + targets[0].w < targets[1].x, "walking actor must not inherit a tall desk hitbox");
+});
+
+test("live furnished renderer routes required atlas props through the production draw path", () => {
+  const required = ["desk", "desk_boss", "chair", "chair_boss", "water_bar", "treadmill", "toilet", "screen", "screen_on", "shadow", "shadow_boss"];
+  assert.deepEqual([...REQUIRED_PROP_KEYS].sort(), [...new Set(Object.values(RENDER_PROP_PLAN).flat())].sort());
+  for (const key of required) assert.ok(REQUIRED_PROP_KEYS.includes(key), `${key} missing from live render plan`);
+  const renderer = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
+  assert.match(renderer, /drawProp\(ctx, atlas, "water_bar"/);
+  assert.match(renderer, /drawProp\(ctx, atlas, "treadmill"/);
+  assert.match(renderer, /drawProp\(ctx, atlas, "toilet"/);
+  assert.match(renderer, /const deskKey = boss \? "desk_boss" : "desk"/);
+  assert.match(renderer, /const key = boss \? "chair_boss" : "chair"/);
+  assert.match(renderer, /const shadowKey = boss \? "shadow_boss" : "shadow"/);
+});
+
+test("scarf tint cache is keyed by color and recoloring is not red-only", () => {
+  const teal = "#00bccf"; const violet = "#6625ff";
+  assert.notEqual(tintedSheetKey(teal, false), tintedSheetKey(violet, false));
+  assert.notEqual(tintedSheetKey(teal, false), tintedSheetKey(teal, true));
+  assert.notEqual(scarfFor({ id: "teal", scarf: teal }), scarfFor({ id: "violet", scarf: violet }));
+  const sprites = readFileSync(new URL("../panel/sprites.js", import.meta.url), "utf8");
+  assert.match(sprites, /const \[tr, tg, tb\] = scarfRgb\(scarf\)/);
+  assert.match(sprites, /pixels\.data\[index\] = Math\.round\(tr \* factor\)/);
+  assert.match(sprites, /pixels\.data\[index \+ 1\] = Math\.round\(tg \* factor\)/);
+  assert.match(sprites, /pixels\.data\[index \+ 2\] = Math\.round\(tb \* factor\)/);
+});
+
+test("owner selector retains all ten furnished decision-room presets", () => {
+  assert.deepEqual(OWNER_PRESETS.map(([id]) => id), ["empty", "silhouette", "preset:marvis", "preset:exec-m", "preset:exec-f", "preset:hoodie", "preset:cat", "preset:shiba", "preset:astro", "preset:robot"]);
 });
