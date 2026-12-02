@@ -35,12 +35,14 @@ function roomWalls(room, openings = {}) {
 
 function solidWalls(layout, graph) {
   const { decision, lounge, smoking, restroom, extra } = layout.rooms;
+  const washPartitions = (layout.fixtures?.washroom?.partitionWalls || []).map(([a, b]) => [point(a.x, a.y), point(b.x, b.y)]);
   if (layout.mode === "wide") return [
     ...roomWalls(decision, { right: [graph.nodes.door_decision.y] }),
     ...roomWalls(lounge, { right: [graph.nodes.door_lounge.y], bottom: [graph.nodes.door_smoking.x] }),
     ...roomWalls(smoking, { top: [graph.nodes.door_smoking.x] }),
     ...roomWalls(restroom, { right: [graph.nodes.door_restroom.y] }),
     ...(extra ? roomWalls(extra, { right: [graph.nodes.door_extra.y] }) : []),
+    ...washPartitions,
   ];
   return [
     ...roomWalls(decision, { bottom: [graph.nodes.door_dec_studio.x] }),
@@ -48,6 +50,7 @@ function solidWalls(layout, graph) {
     ...roomWalls(lounge, { top: [graph.nodes.door_studio_lounge.x], bottom: [graph.nodes.door_lounge_smoking.x, graph.nodes.door_lounge_restroom.x] }),
     ...roomWalls(smoking, { top: [graph.nodes.door_lounge_smoking.x] }),
     ...roomWalls(restroom, { top: [graph.nodes.door_lounge_restroom.x] }),
+    ...washPartitions,
   ];
 }
 
@@ -63,13 +66,14 @@ function addEdge(graph, from, to, via = []) {
 function addWide(layout, graph) {
   const { decision, lounge, smoking, restroom, extra } = layout.rooms;
   const h = layout.hall;
+  const washHub = layout.fixtures?.washroom?.hub || point(restroom.x + restroom.w - 44, h.bot);
   Object.assign(graph.nodes, {
     hall_top: point(h.x, h.top), hall_mid: point(h.x, h.mid), hall_bot: point(h.x, h.bot),
     door_decision: point(decision.x + decision.w, h.top), decision_hub: point(decision.x + decision.w - 50, h.top),
     door_lounge: point(lounge.x + lounge.w, h.mid), lounge_hub: point(lounge.x + lounge.w - 56, h.mid),
     coffee: point(lounge.x + 76, lounge.y + 148), treadmill: point(lounge.x + lounge.w - 76, lounge.y + lounge.h - 62),
     door_smoking: point(smoking.x + smoking.w - 42, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 42, smoking.y + 42),
-    door_restroom: point(restroom.x + restroom.w, h.bot), restroom_hub: point(restroom.x + restroom.w - 44, h.bot),
+    door_restroom: point(restroom.x + restroom.w, h.bot), restroom_hub: point(washHub.x, h.bot),
   });
   addEdge(graph, "hall_top", "door_decision"); addEdge(graph, "door_decision", "decision_hub");
   addEdge(graph, "hall_mid", "door_lounge"); addEdge(graph, "door_lounge", "lounge_hub");
@@ -85,9 +89,10 @@ function addWide(layout, graph) {
     { name: "hall_bot", y: graph.nodes.hall_bot.y, priority: 0 },
   ];
   if (extra) {
-    graph.nodes.hall_extra = point(h.x, extra.y + 60);
-    graph.nodes.door_extra = point(extra.x + extra.w, extra.y + 60);
-    graph.nodes.extra_hub = point(extra.x + extra.w - 46, extra.y + 60);
+    const extraY = h.extra ?? (extra.y + Math.round(extra.h * .5));
+    graph.nodes.hall_extra = point(h.x, extraY);
+    graph.nodes.door_extra = point(extra.x + extra.w, extraY);
+    graph.nodes.extra_hub = point(extra.x + extra.w - 46, extraY);
     addEdge(graph, "hall_extra", "door_extra");
     addEdge(graph, "door_extra", "extra_hub");
     spineEntries.push({ name: "hall_extra", y: graph.nodes.hall_extra.y, priority: 0 });
@@ -113,17 +118,20 @@ function addWide(layout, graph) {
     anchor = entry;
   }
   graph.forbidden = [restroom];
+  graph.washroomObstacles = layout.obstacles?.washroom || [];
+  graph.smokingObstacles = layout.obstacles?.smoking || [];
 }
 
 function addNarrow(layout, graph) {
   const { decision, lounge, smoking, restroom, office } = layout.rooms;
   const cx = layout.hall.x;
+  const washHub = layout.fixtures?.washroom?.hub || point(restroom.x + 42, restroom.y + 42);
   Object.assign(graph.nodes, {
     decision_hub: point(cx, decision.y + 98), door_dec_studio: point(cx, decision.y + decision.h), studio_center_aisle: point(cx, office.y + 42),
     door_studio_lounge: point(cx, office.y + office.h), lounge_hub: point(cx, lounge.y + 72),
     coffee: point(lounge.x + 70, lounge.y + 150), treadmill: point(lounge.x + lounge.w - 70, lounge.y + 150),
     door_lounge_smoking: point(smoking.x + smoking.w - 38, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 38, smoking.y + 42),
-    door_lounge_restroom: point(restroom.x + 42, lounge.y + lounge.h), restroom_hub: point(restroom.x + 42, restroom.y + 42),
+    door_lounge_restroom: point(restroom.x + 42, lounge.y + lounge.h), restroom_hub: point(restroom.x + 42, washHub.y),
   });
   addEdge(graph, "decision_hub", "door_dec_studio"); addEdge(graph, "door_dec_studio", "studio_center_aisle"); addEdge(graph, "studio_center_aisle", "door_studio_lounge"); addEdge(graph, "door_studio_lounge", "lounge_hub");
   addEdge(graph, "lounge_hub", "coffee", [point(graph.nodes.coffee.x, graph.nodes.lounge_hub.y)]);
@@ -135,10 +143,12 @@ function addNarrow(layout, graph) {
     addEdge(graph, desk.id, `${desk.id}:front`); addEdge(graph, `${desk.id}:front`, `${desk.id}:side`); addEdge(graph, `${desk.id}:side`, `${desk.id}:aisle`); addEdge(graph, `${desk.id}:aisle`, "studio_center_aisle");
   }
   graph.forbidden = [restroom];
+  graph.washroomObstacles = layout.obstacles?.washroom || [];
+  graph.smokingObstacles = layout.obstacles?.smoking || [];
 }
 
 export function doorwayGraph(layout) {
-  const graph = { layout, nodes: {}, edges: {}, walls: [], forbidden: [] };
+  const graph = { layout, nodes: {}, edges: {}, walls: [], forbidden: [], washroomObstacles: [], smokingObstacles: [] };
   if (layout.mode === "wide") addWide(layout, graph); else addNarrow(layout, graph);
   graph.walls = solidWalls(layout, graph);
   return graph;

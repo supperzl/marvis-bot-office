@@ -96,11 +96,40 @@ export function hitTargets(desk, actor, bubble = null) {
 }
 
 function palette(theme) {
+  const dark = Boolean(theme.dark);
+  const warm = Boolean(theme.warm);
   return {
     wall: theme.wall, wallTop: theme.card, shadow: theme.shadow, border: theme.border, card: theme.card, fg: theme.fg, sub: theme.pillText,
-    studio: theme.dark ? "#242a35" : "#f5f1eb", decision: theme.dark ? "#302731" : "#fbefe8", pantry: theme.dark ? "#293138" : "#f7f0e4",
-    gym: theme.dark ? "#233a39" : "#e3f1ea", smoking: theme.dark ? "#29303b" : "#edf0f5", restroom: theme.dark ? "#253543" : "#e8f3fb",
-    rug: theme.dark ? "rgba(239,68,68,.12)" : "rgba(229,20,0,.06)", line: theme.dark ? "rgba(255,255,255,.055)" : "rgba(15,23,42,.06)",
+    studio: dark ? "#242a35" : warm ? "#f4efe6" : "#f5f1eb",
+    decision: dark ? "#302731" : warm ? "#f8ede6" : "#fbefe8",
+    pantry: dark ? "#293138" : warm ? "#f4ede1" : "#f7f0e4",
+    gym: dark ? "#233a39" : "#e3f1ea",
+    smoking: dark ? "#29303b" : "#edf0f5",
+    restroom: dark ? "#253543" : "#e8f3fb",
+    extra: dark ? "#2d2a37" : warm ? "#f5eee8" : "#f6f0ea",
+    rug: dark ? "rgba(239,68,68,.12)" : "rgba(229,20,0,.06)",
+    rugBorder: dark ? "rgba(239,68,68,.22)" : "rgba(229,20,0,.16)",
+    line: dark ? "rgba(255,255,255,.055)" : "rgba(15,23,42,.06)",
+    wood: dark ? "#6f4e37" : "#a97449",
+    woodDark: dark ? "#4a3222" : "#7c4f2b",
+    woodLight: dark ? "#8c6649" : "#cfa278",
+    leather: dark ? "#5b3b29" : "#8b5a3c",
+    cushion: dark ? "#3b4252" : warm ? "#f3ede2" : "#eef2f6",
+    cushionStroke: dark ? "rgba(255,255,255,.16)" : "rgba(15,23,42,.15)",
+    metal: dark ? "#64748b" : "#cbd5e1",
+    metalDark: dark ? "#475569" : "#94a3b8",
+    ceramic: dark ? "#cbd5e1" : "#f8fafc",
+    marble: dark ? "#384252" : warm ? "#f2efe9" : "#f1f5f9",
+    partition: dark ? "#3a4659" : "#dde6ef",
+    partitionEdge: dark ? "#526077" : "#b8c7d8",
+    mat: dark ? "rgba(148,163,184,.22)" : "rgba(100,116,139,.18)",
+    baseboard: dark ? "rgba(15,23,42,.28)" : "rgba(15,23,42,.06)",
+    plantPot: dark ? "#475569" : warm ? "#d6cbbd" : "#e2e8f0",
+    leafDark: "#15803d",
+    leafMid: "#16a34a",
+    leafLight: "#22c55e",
+    lampGlow: theme.glow || (dark ? "rgba(251,191,36,.16)" : "rgba(180,83,9,.1)"),
+    indicatorOk: dark ? "#34d399" : "#16a34a",
   };
 }
 
@@ -134,8 +163,8 @@ function drawDoorways(ctx, graph, colors) {
 function drawArchitecture(ctx, layout, graph, colors, copy) {
   const rooms = Object.values(layout.rooms).filter(Boolean); const left = Math.min(...rooms.map((room) => room.x)); const top = Math.min(...rooms.map((room) => room.y)); const right = Math.max(...rooms.map((room) => room.x + room.w)); const bottom = Math.max(...rooms.map((room) => room.y + room.h));
   ctx.save(); ctx.fillStyle = colors.shadow; ctx.globalAlpha = .52; rr(ctx, left + 3, top + 5, right - left, bottom - top, 12); ctx.fill(); ctx.globalAlpha = 1; rr(ctx, left, top, right - left, bottom - top, 10); ctx.fillStyle = colors.wall; ctx.fill(); ctx.strokeStyle = colors.wallTop; ctx.lineWidth = 1.2; ctx.stroke(); ctx.restore();
-  floor(ctx, layout.rooms.decision, colors.decision, colors, "planks"); floor(ctx, layout.rooms.office, colors.studio, colors, "planks"); floor(ctx, layout.rooms.lounge, colors.pantry, colors, "tile"); floor(ctx, layout.rooms.smoking, colors.smoking, colors, "tile"); floor(ctx, layout.rooms.restroom, colors.restroom, colors, "tile"); if (layout.rooms.extra) floor(ctx, layout.rooms.extra, colors.decision, colors, "planks");
-  const rug = layout.rooms.decision; ctx.save(); rr(ctx, rug.x + 19, rug.y + 43, rug.w - 38, rug.h - 56, 12); ctx.fillStyle = colors.rug; ctx.fill(); ctx.strokeStyle = "rgba(229,20,0,.16)"; ctx.stroke(); ctx.restore();
+  floor(ctx, layout.rooms.decision, colors.decision, colors, "planks"); floor(ctx, layout.rooms.office, colors.studio, colors, "planks"); floor(ctx, layout.rooms.lounge, colors.pantry, colors, "tile"); floor(ctx, layout.rooms.smoking, colors.smoking, colors, "tile"); floor(ctx, layout.rooms.restroom, colors.restroom, colors, "tile"); if (layout.rooms.extra) floor(ctx, layout.rooms.extra, colors.extra, colors, "planks");
+  const rug = layout.rooms.decision; ctx.save(); rr(ctx, rug.x + 19, rug.y + 43, rug.w - 38, rug.h - 56, 12); ctx.fillStyle = colors.rug; ctx.fill(); ctx.strokeStyle = colors.rugBorder; ctx.stroke(); ctx.restore();
   drawDoorways(ctx, graph, colors);
   roomLabel(ctx, layout.rooms.decision, `● ${copy.decision}`, "OWNER", colors, true); roomLabel(ctx, layout.rooms.office, copy.office, `${layout.desks.length} BOTS`, colors); roomLabel(ctx, layout.rooms.lounge, copy.lounge, "PANTRY · GYM", colors); roomLabel(ctx, layout.rooms.smoking, copy.smoking, "AIR", colors); roomLabel(ctx, layout.rooms.restroom, copy.washroom, "", colors); if (layout.rooms.extra) roomLabel(ctx, layout.rooms.extra, copy.extra, "MEET · NAP", colors);
 }
@@ -145,11 +174,251 @@ function drawClock(ctx, x, y, colors) {
   ctx.save(); ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.strokeStyle = colors.fg; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(hour) * 6, y - Math.cos(hour) * 6); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(minute) * 9, y - Math.cos(minute) * 9); ctx.stroke(); ctx.restore();
 }
 
-function drawDecision(ctx, atlas, layout, colors, theme, ownerMode, ownerImage, onAssetLoad) {
-  const room = layout.rooms.decision; const scale = Math.min(.44, room.w / 700); const desk = propFrame(atlas, "desk_boss", scale); const chair = propFrame(atlas, "chair_boss", scale * .8); const centerX = room.x + room.w / 2; const deskY = room.y + Math.min(110, room.h * .52);
-  drawClock(ctx, room.x + room.w - 27, room.y + 38, colors); drawProp(ctx, atlas, "shadow_boss", centerX - desk.w * .78, deskY + desk.h * .05, scale * .86, .42); drawProp(ctx, atlas, "chair_boss", centerX - chair.w / 2, deskY - desk.h * .57, scale * .8); drawOwner(ctx, centerX, deskY - desk.h * .15, ownerMode, ownerImage, onAssetLoad); drawProp(ctx, atlas, "desk_boss", centerX - desk.w / 2, deskY - desk.h * .34, scale);
-  const screen = propFrame(atlas, "screen", scale); drawProp(ctx, atlas, "screen", centerX - screen.w / 2, deskY - desk.h * .38, scale); drawProp(ctx, atlas, "screen_on", centerX - screen.w * .46, deskY - desk.h * .35, scale * .94, .9);
-  ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = theme.dark ? "rgba(252,165,165,.5)" : "rgba(220,38,38,.35)"; ctx.beginPath(); ctx.ellipse(centerX - 58, deskY + 76, 22, 6, 0, 0, Math.PI * 2); ctx.ellipse(centerX + 58, deskY + 76, 22, 6, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+function drawMonsteraPlant(ctx, x, y, colors, scale = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.beginPath();
+  ctx.ellipse(0, 12, 13, 4.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, -8.5, -3, 17, 15, 4);
+  ctx.fillStyle = colors.plantPot;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(0, -3, 8.5, 2.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.woodDark;
+  ctx.fill();
+  const leaves = [
+    [-9, -11, -.65, 8.5, 4.4, colors.leafDark],
+    [9, -12, .65, 8.5, 4.4, colors.leafMid],
+    [-6, -18, -.28, 7.8, 4.2, colors.leafMid],
+    [6, -18, .28, 7.8, 4.2, colors.leafLight],
+    [0, -21, 0, 7.2, 4.1, colors.leafMid],
+    [-1, -13, -.08, 6.2, 3.4, colors.leafLight],
+  ];
+  for (const [lx, ly, rot, rx, ry, fill] of leaves) {
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(rot);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.16)";
+    ctx.lineWidth = .7;
+    ctx.beginPath();
+    ctx.moveTo(-rx * .65, 0);
+    ctx.lineTo(rx * .65, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawExecutiveShelf(ctx, room, centerX, colors, theme) {
+  const shelfW = Math.min(168, Math.max(116, room.w - 116));
+  const sx = Math.round(centerX - shelfW / 2);
+  const sy = room.y + 42;
+  const sh = 17;
+  ctx.save();
+  rr(ctx, sx, sy + 2, shelfW, sh, 3);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, sx, sy, shelfW, sh, 3);
+  ctx.fillStyle = colors.wood;
+  ctx.fill();
+  ctx.strokeStyle = colors.woodDark;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  rr(ctx, sx + 4, sy + 3, shelfW - 8, sh - 6, 2);
+  ctx.fillStyle = theme.dark ? "rgba(15,23,42,.36)" : "rgba(255,255,255,.26)";
+  ctx.fill();
+
+  // Left bay: muted colorful book spines
+  const books = ["#c2410c", "#0f766e", "#1d4ed8", "#a16207", "#7e22ce"];
+  for (let i = 0; i < books.length; i += 1) {
+    const bx = sx + 7 + i * 5;
+    if (bx + 4 >= centerX - 28) break;
+    rr(ctx, bx, sy + 4, 3.6, sh - 8, 1);
+    ctx.fillStyle = books[i];
+    ctx.fill();
+  }
+
+  // Right bay: slim executive award trophy & vertical folios (keeping center clear for owner avatar)
+  const rightStart = Math.round(centerX + 30);
+  if (rightStart + 26 < sx + shelfW - 5) {
+    rr(ctx, rightStart + 2, sy + 4, 4, sh - 8, 1);
+    ctx.fillStyle = "#334155";
+    ctx.fill();
+    rr(ctx, rightStart + 7, sy + 5, 4, sh - 9, 1);
+    ctx.fillStyle = "#b45309";
+    ctx.fill();
+    const cupX = sx + shelfW - 14;
+    ctx.fillStyle = "#d97706";
+    ctx.fillRect(cupX - 2.5, sy + sh - 6, 5, 2.5);
+    ctx.beginPath();
+    ctx.arc(cupX, sy + 7.5, 3.4, 0, Math.PI, false);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawBossDeskItems(ctx, atlas, centerX, deskY, desk, screen, colors, scale) {
+  ctx.save();
+  // Warm architect desk lamp at upper-left corner of desk_boss
+  const lampX = centerX - desk.w * .36;
+  const lampY = deskY - desk.h * .12;
+  ctx.beginPath();
+  ctx.ellipse(lampX + 4, lampY + 5, 11 * scale / .44, 6 * scale / .44, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.lampGlow;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(lampX, lampY + 3, 5, 2.4, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.metalDark;
+  ctx.fill();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(lampX, lampY + 2);
+  ctx.lineTo(lampX - 2, lampY - 7);
+  ctx.lineTo(lampX + 4, lampY - 10);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(lampX + 2, lampY - 11);
+  ctx.lineTo(lampX + 8, lampY - 8);
+  ctx.lineTo(lampX + 5, lampY - 6);
+  ctx.closePath();
+  ctx.fillStyle = colors.woodLight;
+  ctx.fill();
+
+  // Tiny open executive notebook on left-front desk area
+  const noteX = centerX - desk.w * .25;
+  const noteY = deskY - desk.h * .02;
+  rr(ctx, noteX - 6, noteY - 4, 12, 8.5, 1.5);
+  ctx.fillStyle = colors.ceramic;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = .8;
+  ctx.stroke();
+  ctx.strokeStyle = "#b45309";
+  ctx.beginPath();
+  ctx.moveTo(noteX - 3, noteY - 1.5);
+  ctx.lineTo(noteX + 3.5, noteY - 1.5);
+  ctx.moveTo(noteX - 3, noteY + 1);
+  ctx.lineTo(noteX + 2.5, noteY + 1);
+  ctx.stroke();
+
+  // Coffee cup on mini saucer right of center monitor (clear of PC tower)
+  const cupX = centerX + screen.w * .57;
+  const cupY = deskY - desk.h * .05;
+  ctx.beginPath();
+  ctx.ellipse(cupX, cupY + 2, 5.2, 2.8, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.ceramic;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.stroke();
+  drawProp(ctx, atlas, "coffee_cup", cupX - 3.6, cupY - 5.2, scale * .86);
+  ctx.restore();
+}
+
+function drawVisitorChair(ctx, x, y, colors, activeCue = false) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(x, y + 7, 13, 4.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+
+  // Wood-trimmed backrest along bottom edge (facing up toward boss desk)
+  rr(ctx, x - 11, y - 7, 22, 15, 6);
+  ctx.fillStyle = colors.cushion;
+  ctx.fill();
+  ctx.strokeStyle = colors.cushionStroke;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  rr(ctx, x - 10, y + 3, 20, 5, 3);
+  ctx.fillStyle = colors.wood;
+  ctx.fill();
+  ctx.strokeStyle = colors.woodDark;
+  ctx.lineWidth = .8;
+  ctx.stroke();
+
+  // Subtle cushion stitch
+  ctx.strokeStyle = colors.cushionStroke;
+  ctx.beginPath();
+  ctx.moveTo(x - 6, y - 1);
+  ctx.lineTo(x + 6, y - 1);
+  ctx.stroke();
+
+  if (activeCue) {
+    ctx.beginPath();
+    ctx.ellipse(x, y - 11, 12, 3.8, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(220,38,38,.45)";
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDecision(ctx, atlas, layout, colors, theme, ownerMode, ownerImage, onAssetLoad, hasNeedsDecision = false) {
+  const room = layout.rooms.decision;
+  const fix = layout.fixtures.decision;
+  const scale = fix.scale;
+  const desk = propFrame(atlas, "desk_boss", scale);
+  const chair = propFrame(atlas, "chair_boss", scale * .8);
+  const centerX = fix.centerX;
+  const deskY = fix.deskY;
+
+  drawClock(ctx, room.x + room.w - 27, room.y + 38, colors);
+  drawMonsteraPlant(ctx, room.x + 31, room.y + 68, colors, Math.min(1, room.w / 320));
+  drawExecutiveShelf(ctx, room, centerX, colors, theme);
+
+  drawProp(ctx, atlas, "shadow_boss", centerX - desk.w * .78, deskY + desk.h * .05, scale * .86, .42);
+  drawProp(ctx, atlas, "chair_boss", centerX - chair.w / 2, deskY - desk.h * .57, scale * .8);
+  drawOwner(ctx, centerX, deskY - desk.h * .15, ownerMode, ownerImage, onAssetLoad);
+  drawProp(ctx, atlas, "desk_boss", centerX - desk.w / 2, deskY - desk.h * .34, scale);
+  const screen = propFrame(atlas, "screen", scale);
+  drawProp(ctx, atlas, "screen", centerX - screen.w / 2, deskY - desk.h * .38, scale);
+  drawProp(ctx, atlas, "screen_on", centerX - screen.w * .46, deskY - desk.h * .35, scale * .94, .9);
+  drawBossDeskItems(ctx, atlas, centerX, deskY, desk, screen, colors, scale);
+
+  for (const chairPos of fix.visitorChairs) {
+    drawVisitorChair(ctx, chairPos.x, chairPos.y, colors, hasNeedsDecision);
+  }
+
+  // Optional balanced tea sideboard in safe lower-left corner clear of rug & door
+  if (room.w >= 280 && room.h >= 214) {
+    const sx = room.x + 14;
+    const sy = room.y + room.h - 46;
+    ctx.save();
+    rr(ctx, sx, sy + 2, 22, 28, 4);
+    ctx.fillStyle = colors.shadow;
+    ctx.fill();
+    rr(ctx, sx, sy, 22, 28, 4);
+    ctx.fillStyle = colors.wood;
+    ctx.fill();
+    ctx.strokeStyle = colors.woodDark;
+    ctx.lineWidth = .9;
+    ctx.stroke();
+    rr(ctx, sx + 3, sy + 4, 16, 20, 2.5);
+    ctx.fillStyle = colors.marble;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sx + 11, sy + 11, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = colors.metalDark;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sx + 8, sy + 19, 1.8, 0, Math.PI * 2);
+    ctx.arc(sx + 14, sy + 19, 1.8, 0, Math.PI * 2);
+    ctx.fillStyle = colors.ceramic;
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 function drawPottedPlant(ctx, x, y, colors, scale = 1) {
@@ -173,14 +442,449 @@ function drawPantry(ctx, atlas, layout, colors, theme, now) {
   for (let index = 0; index < 2; index += 1) { const phase = (now / 1000 * .9 + index * .48) % 1; ctx.save(); ctx.strokeStyle = `rgba(120,113,108,${.35 * (1 - phase)})`; ctx.beginPath(); ctx.moveTo(barX + bar.w * .76 + index * 5, barY + 17 - phase * 9); ctx.quadraticCurveTo(barX + bar.w * .78 + index * 5, barY + 10 - phase * 9, barX + bar.w * .74 + index * 5, barY + 6 - phase * 9); ctx.stroke(); ctx.restore(); }
 }
 
-function drawSmoking(ctx, layout, colors, theme, now) {
-  const room = layout.rooms.smoking; const fanX = room.x + room.w - 28; const fanY = room.y + 48; ctx.save(); rr(ctx, fanX - 12, fanY - 12, 24, 24, 4); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.translate(fanX, fanY); ctx.rotate(now / 1000 * 2.4); ctx.fillStyle = colors.sub; for (let index = 0; index < 4; index += 1) { ctx.rotate(Math.PI / 2); ctx.beginPath(); ctx.ellipse(5, 0, 4, 1.7, 0, 0, Math.PI * 2); ctx.fill(); } ctx.restore();
-  ctx.save(); const ashX = room.x + 28; const ashY = room.y + room.h - 54; ctx.beginPath(); ctx.ellipse(ashX, ashY + 18, 11, 4, 0, 0, Math.PI * 2); ctx.fillStyle = "rgba(15,23,42,.12)"; ctx.fill(); rr(ctx, ashX - 7, ashY - 9, 14, 27, 3); ctx.fillStyle = theme.dark ? "#475569" : "#d1d5db"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.beginPath(); ctx.ellipse(ashX, ashY - 8, 8, 3, 0, 0, Math.PI * 2); ctx.fillStyle = "#334155"; ctx.fill(); const stoolX = room.x + room.w - 33; const stoolY = room.y + room.h - 34; ctx.beginPath(); ctx.arc(stoolX, stoolY, 9, 0, Math.PI * 2); ctx.fillStyle = theme.dark ? "#5c4b3b" : "#e3ceb5"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.restore();
+function drawBaseboardAndMat(ctx, room, entryMat, colors) {
+  ctx.save();
+  ctx.strokeStyle = colors.baseboard;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(room.x + 1.5, room.y + 1.5, room.w - 3, room.h - 3);
+  if (entryMat) {
+    rr(ctx, entryMat.x, entryMat.y, entryMat.w, entryMat.h, 3);
+    ctx.fillStyle = colors.mat;
+    ctx.fill();
+    ctx.strokeStyle = colors.border;
+    ctx.lineWidth = .8;
+    ctx.stroke();
+    ctx.strokeStyle = colors.line;
+    if (entryMat.w >= entryMat.h) {
+      for (let x = entryMat.x + 6; x < entryMat.x + entryMat.w - 3; x += 6) {
+        ctx.beginPath();
+        ctx.moveTo(x, entryMat.y + 2);
+        ctx.lineTo(x, entryMat.y + entryMat.h - 2);
+        ctx.stroke();
+      }
+    } else {
+      for (let y = entryMat.y + 6; y < entryMat.y + entryMat.h - 3; y += 6) {
+        ctx.beginPath();
+        ctx.moveTo(entryMat.x + 2, y);
+        ctx.lineTo(entryMat.x + entryMat.w - 2, y);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
 }
 
-function drawRestroom(ctx, atlas, layout) { const room = layout.rooms.restroom; const scale = Math.min(.44, room.w / 330); const toilet = propFrame(atlas, "toilet", scale); drawProp(ctx, atlas, "toilet", room.x + (room.w - toilet.w) / 2, room.y + Math.min(52, room.h * .3), scale, .96); }
+function drawSnakePlant(ctx, x, y, colors) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.ellipse(0, 10, 9, 3.2, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, -6, -1, 12, 11, 3);
+  ctx.fillStyle = colors.plantPot;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = .9;
+  ctx.stroke();
+  for (const [dx, topY, lean, color] of [[-4, -14, -1.5, colors.leafDark], [0, -17, 0, colors.leafMid], [4, -13, 1.5, colors.leafLight], [-2, -12, -.6, colors.leafLight]]) {
+    ctx.beginPath();
+    ctx.moveTo(dx - 2, -1);
+    ctx.quadraticCurveTo(dx + lean * .5, topY + 3, dx + lean, topY);
+    ctx.quadraticCurveTo(dx + lean * .5 + 2.2, topY + 4, dx + 2, -1);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  ctx.restore();
+}
 
-function drawExtra(ctx, layout, colors, theme) { const room = layout.rooms.extra; if (!room) return; const cx = room.x + room.w * .54; const cy = room.y + Math.min(room.h * .54, 112); ctx.save(); ctx.beginPath(); ctx.ellipse(cx, cy, 42, 22, 0, 0, Math.PI * 2); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); [[-50, 0], [50, 0], [0, -31], [0, 31]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 9, 0, Math.PI * 2); ctx.fillStyle = theme.dark ? "#334155" : "#e2e8f0"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); }); ctx.restore(); drawPottedPlant(ctx, room.x + 33, room.y + room.h - 33, colors, .9); drawPottedPlant(ctx, room.x + room.w - 33, room.y + room.h - 33, colors, .9); }
+function drawSmoking(ctx, layout, colors, theme, now) {
+  const room = layout.rooms.smoking;
+  const f = layout.fixtures.smoking;
+  drawBaseboardAndMat(ctx, room, f.entryMat, colors);
+  drawSnakePlant(ctx, f.plant.x, f.plant.y, colors);
+
+  // Louvered exhaust fan + spinning rotor
+  const halfFan = f.fan.size / 2;
+  ctx.save();
+  rr(ctx, f.fan.x - halfFan, f.fan.y - halfFan, f.fan.size, f.fan.size, 4);
+  ctx.fillStyle = colors.card;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.lineWidth = .7;
+  for (let ly = -halfFan + 4; ly <= halfFan - 4; ly += 4) {
+    ctx.beginPath();
+    ctx.moveTo(f.fan.x - halfFan + 3, f.fan.y + ly);
+    ctx.lineTo(f.fan.x + halfFan - 3, f.fan.y + ly);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(f.fan.x, f.fan.y, halfFan - 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = theme.dark ? "rgba(15,23,42,.38)" : "rgba(226,232,240,.55)";
+  ctx.fill();
+  ctx.save();
+  ctx.translate(f.fan.x, f.fan.y);
+  ctx.rotate(now / 1000 * 2.4);
+  ctx.fillStyle = colors.sub;
+  for (let index = 0; index < 4; index += 1) {
+    ctx.rotate(Math.PI / 2);
+    ctx.beginPath();
+    ctx.ellipse(4.5, 0, 3.6, 1.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(f.fan.x + halfFan - 3.5, f.fan.y - halfFan + 3.5, 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = colors.indicatorOk;
+  ctx.fill();
+  ctx.restore();
+
+  // Wood + leather 2-seat relaxation bench
+  const b = f.bench;
+  ctx.save();
+  rr(ctx, b.x - 1, b.y + 4, b.w + 2, b.h, 6);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, b.x, b.y, b.w, b.h, 6);
+  ctx.fillStyle = colors.wood;
+  ctx.fill();
+  ctx.strokeStyle = colors.woodDark;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // Walnut top backrest rail
+  rr(ctx, b.x + 2, b.y - 4, b.w - 4, 6, 3);
+  ctx.fillStyle = colors.woodDark;
+  ctx.fill();
+  // Twin leather cushions
+  const seatW = (b.w - 10) / 2;
+  for (let i = 0; i < 2; i += 1) {
+    const cx = b.x + 3 + i * (seatW + 4);
+    rr(ctx, cx, b.y + 3, seatW, b.h - 6, 4);
+    ctx.fillStyle = colors.leather;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.14)";
+    ctx.lineWidth = .7;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Circular metal side table + small ashtray
+  const t = f.table;
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(t.x, t.y + 4, t.r + 1, t.r * .85, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+  ctx.fillStyle = colors.metal;
+  ctx.fill();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, t.r - 3, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(255,255,255,.22)";
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, 4.2, 0, Math.PI * 2);
+  ctx.fillStyle = colors.ceramic;
+  ctx.fill();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.lineWidth = .8;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = colors.metalDark;
+  ctx.fill();
+  ctx.restore();
+
+  // Stainless smoke-extinguishing column (bottom-left)
+  const ash = f.ashColumn;
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(ash.x + ash.w / 2, ash.y + ash.h, ash.w * .6, 3.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, ash.x + 2, ash.y + 2, ash.w - 4, ash.h - 3, 3);
+  ctx.fillStyle = colors.metal;
+  ctx.fill();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(ash.x + ash.w / 2, ash.y + 4, ash.w * .42, 2.6, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "#334155";
+  ctx.fill();
+  ctx.restore();
+
+  // Small trash bin next to extinguishing column
+  const bin = f.trashBin;
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(bin.x + bin.w / 2, bin.y + bin.h, bin.w * .55, 2.8, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, bin.x + 1, bin.y + 2, bin.w - 2, bin.h - 2, 3);
+  ctx.fillStyle = colors.metalDark;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(bin.x + bin.w / 2, bin.y + 2.5, bin.w * .45, 2.2, 0, 0, Math.PI * 2);
+  ctx.fillStyle = theme.dark ? "#1e293b" : "#475569";
+  ctx.fill();
+  ctx.restore();
+
+  // Upright air purifier with quiet indicator (lower-right)
+  const pur = f.purifier;
+  ctx.save();
+  rr(ctx, pur.x - 1, pur.y + 3, pur.w + 2, pur.h, 5);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, pur.x, pur.y, pur.w, pur.h, 5);
+  ctx.fillStyle = colors.card;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  rr(ctx, pur.x + 3, pur.y + 4, pur.w - 6, 6, 2);
+  ctx.fillStyle = colors.metal;
+  ctx.fill();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.lineWidth = .7;
+  for (let row = 0; row < 4; row += 1) {
+    const gy = pur.y + 15 + row * 3.5;
+    ctx.beginPath();
+    ctx.moveTo(pur.x + 4, gy);
+    ctx.lineTo(pur.x + pur.w - 4, gy);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(pur.x + pur.w / 2, pur.y + 7, 1.8, 0, Math.PI * 2);
+  ctx.fillStyle = colors.indicatorOk;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawRestroom(ctx, atlas, layout, colors, theme) {
+  const room = layout.rooms.restroom;
+  const f = layout.fixtures.washroom;
+  drawBaseboardAndMat(ctx, room, f.entryMat, colors);
+
+  // Subtle cubicle tile backing inside partial partition bounds
+  ctx.save();
+  rr(ctx, f.cubicle.x, f.cubicle.y, f.cubicle.w, f.cubicle.h, 4);
+  ctx.fillStyle = theme.dark ? "rgba(255,255,255,.03)" : "rgba(255,255,255,.28)";
+  ctx.fill();
+  ctx.restore();
+
+  // Mini lidded cubicle bin
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(f.bin.x, f.bin.y + 3, f.bin.r + 1, 2.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(f.bin.x, f.bin.y, f.bin.r, 0, Math.PI * 2);
+  ctx.fillStyle = colors.metal;
+  ctx.fill();
+  ctx.strokeStyle = colors.metalDark;
+  ctx.lineWidth = .9;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(f.bin.x - 1, f.bin.y - 1, 1.6, 0, Math.PI * 2);
+  ctx.fillStyle = colors.card;
+  ctx.fill();
+  ctx.restore();
+
+  // True toilet prop inside cubicle without hiding toilet bowl or paper holder
+  const scale = Math.min(.36, (f.cubicle.w - 10) / 224, (f.cubicle.h - 8) / 185);
+  drawProp(ctx, atlas, "toilet", f.cubicle.x + 5, f.cubicle.y + 4, scale, .96);
+
+  // Light partial cubicle partition + visible door seam
+  ctx.save();
+  const panels = [f.partitionSide, f.partitionFront, f.partitionLeft].filter(Boolean);
+  for (const panel of panels) {
+    rr(ctx, panel.x, panel.y + 1, panel.w, panel.h, 1.5);
+    ctx.fillStyle = colors.shadow;
+    ctx.fill();
+    rr(ctx, panel.x, panel.y, panel.w, panel.h, 1.5);
+    ctx.fillStyle = colors.partition;
+    ctx.fill();
+    ctx.strokeStyle = colors.partitionEdge;
+    ctx.lineWidth = .9;
+    ctx.stroke();
+  }
+  const door = f.cubicleDoor;
+  ctx.strokeStyle = colors.partitionEdge;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(door.x1, door.y);
+  ctx.lineTo(door.x2 - 4, door.y + (door.orientation === "top" ? -6 : 6));
+  ctx.stroke();
+  ctx.fillStyle = colors.metalDark;
+  ctx.beginPath();
+  ctx.arc(door.x1, door.y, 1.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Opposite-wall vanity sink counter, ceramic basin, faucet, mirror highlight, soap, dryer/paper
+  const v = f.vanity;
+  ctx.save();
+  rr(ctx, v.x, v.y + 2, v.w, v.h, 4);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, v.x, v.y, v.w, v.h, 4);
+  ctx.fillStyle = colors.marble;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  if (v.w >= v.h) {
+    // Horizontal vanity against lower wall
+    const cx = v.x + v.w * .45;
+    const cy = v.y + v.h * .48;
+    // Mirror strip along wall edge
+    rr(ctx, v.x + 8, v.y + v.h - 4, v.w - 16, 2.5, 1.2);
+    ctx.fillStyle = "rgba(186,230,253,.65)";
+    ctx.fill();
+    // Ceramic oval basin + silver faucet
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 1, 13, 7.2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = colors.ceramic;
+    ctx.fill();
+    ctx.strokeStyle = colors.metalDark;
+    ctx.lineWidth = .9;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy - 1, 2, 0, Math.PI * 2);
+    ctx.fillStyle = colors.metalDark;
+    ctx.fill();
+    ctx.strokeStyle = colors.metalDark;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + 7);
+    ctx.lineTo(cx, cy + 2.5);
+    ctx.stroke();
+    // Soap dispenser bottle
+    rr(ctx, v.x + 8, v.y + 6, 6, 7, 2);
+    ctx.fillStyle = "#0ea5e9";
+    ctx.fill();
+    // Paper / hand dryer box near right end of counter
+    rr(ctx, v.x + v.w - 17, v.y + 5, 11, 12, 2.5);
+    ctx.fillStyle = colors.card;
+    ctx.fill();
+    ctx.strokeStyle = colors.metalDark;
+    ctx.lineWidth = .8;
+    ctx.stroke();
+    ctx.fillStyle = colors.metalDark;
+    ctx.fillRect(v.x + v.w - 15, v.y + 13, 7, 1.5);
+  } else {
+    // Vertical vanity along right wall in narrow mode
+    const cx = v.x + v.w * .45;
+    const cy = v.y + v.h * .52;
+    rr(ctx, v.x + v.w - 4, v.y + 6, 2.5, v.h - 12, 1.2);
+    ctx.fillStyle = "rgba(186,230,253,.65)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 6.2, 11, 0, 0, Math.PI * 2);
+    ctx.fillStyle = colors.ceramic;
+    ctx.fill();
+    ctx.strokeStyle = colors.metalDark;
+    ctx.lineWidth = .9;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+    ctx.fillStyle = colors.metalDark;
+    ctx.fill();
+    ctx.strokeStyle = colors.metalDark;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx + 6, cy);
+    ctx.lineTo(cx + 2, cy);
+    ctx.stroke();
+    rr(ctx, v.x + 5, v.y + 6, 6, 6, 2);
+    ctx.fillStyle = "#0ea5e9";
+    ctx.fill();
+    rr(ctx, v.x + 5, v.y + v.h - 15, 10, 9, 2);
+    ctx.fillStyle = colors.card;
+    ctx.fill();
+    ctx.strokeStyle = colors.metalDark;
+    ctx.lineWidth = .8;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawExtra(ctx, layout, colors, theme) {
+  const room = layout.rooms.extra;
+  if (!room) return;
+  const cx = Math.round(room.x + room.w * .38);
+  const cy = Math.round(room.y + Math.min(room.h * .56, 106));
+
+  // Meeting area rug + oval wood conference table + backed chairs
+  ctx.save();
+  rr(ctx, cx - 54, cy - 34, 108, 68, 12);
+  ctx.fillStyle = colors.rug;
+  ctx.fill();
+  ctx.strokeStyle = colors.rugBorder;
+  ctx.lineWidth = .8;
+  ctx.stroke();
+
+  for (const [dx, dy] of [[-46, 0], [46, 0], [0, -29], [0, 29]]) {
+    ctx.beginPath();
+    ctx.arc(cx + dx, cy + dy, 8.5, 0, Math.PI * 2);
+    ctx.fillStyle = colors.cushion;
+    ctx.fill();
+    ctx.strokeStyle = colors.cushionStroke;
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 3, 38, 19, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 38, 19, 0, 0, Math.PI * 2);
+  ctx.fillStyle = colors.woodLight;
+  ctx.fill();
+  ctx.strokeStyle = colors.woodDark;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  rr(ctx, cx - 14, cy - 5, 10, 7, 1.5);
+  rr(ctx, cx + 4, cy - 3, 10, 7, 1.5);
+  ctx.fillStyle = colors.ceramic;
+  ctx.fill();
+  ctx.restore();
+
+  // Quiet nap daybed in bottom-right corner below doorway clearance
+  const nx = Math.round(room.x + room.w - 78);
+  const ny = Math.round(room.y + room.h - 40);
+  ctx.save();
+  rr(ctx, nx, ny + 3, 56, 26, 7);
+  ctx.fillStyle = colors.shadow;
+  ctx.fill();
+  rr(ctx, nx, ny, 56, 26, 7);
+  ctx.fillStyle = colors.cushion;
+  ctx.fill();
+  ctx.strokeStyle = colors.cushionStroke;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  rr(ctx, nx + 5, ny + 5, 13, 16, 4);
+  ctx.fillStyle = colors.ceramic;
+  ctx.fill();
+  rr(ctx, nx + 24, ny + 3, 27, 20, 5);
+  ctx.fillStyle = theme.dark ? "#334155" : "#dbeafe";
+  ctx.fill();
+  ctx.restore();
+
+  drawPottedPlant(ctx, room.x + 28, room.y + room.h - 28, colors, .85);
+}
 
 function stationBounds(atlas, desk, boss) { const scale = boss ? .42 : .44; const deskSize = propFrame(atlas, boss ? "desk_boss" : "desk", scale); const chairSize = propFrame(atlas, boss ? "chair_boss" : "chair", scale); const top = desk.y - deskSize.h / 2; const chairTop = top + deskSize.h * (boss ? .56 : .48); return { scale, deskSize, chairSize, left: desk.x - deskSize.w / 2, top, screenY: top - deskSize.h * (boss ? .04 : .25), chairTop }; }
 
@@ -313,14 +1017,18 @@ export class OfficeRenderer {
   bind() { const hitAt = (event) => { const rect = this.canvas.getBoundingClientRect(); return [...this.hitboxes].reverse().find((entry) => pointIn(entry, event.clientX - rect.left, event.clientY - rect.top)); }; this.canvas.addEventListener("click", (event) => { const hit = hitAt(event); if (hit?.kind === "owner") this.callbacks.onOwner?.(); else if (hit?.bot) this.callbacks.onBot?.(hit.bot); }); this.canvas.addEventListener("mousemove", (event) => { this.canvas.style.cursor = hitAt(event) ? "pointer" : "default"; }); }
   update({ bots = [], assignment = {}, ownerMode, ownerImage, language }) { this.bots = orderBotsStably(bots); this.assignment = assignment; this.ownerMode = ownerMode || this.ownerMode; this.ownerImage = ownerImage || ""; this.language = language || this.language; if (this.layout) this.placeActors(false); this.resize(); }
   resize() {
-    const width = Math.max(320, this.canvas.parentElement?.clientWidth || 320);
-    const offsetTop = this.canvas.parentElement?.offsetTop || 0;
-    const availableHeight = typeof window !== "undefined" && window.innerHeight ? Math.max(0, Math.round(window.innerHeight - offsetTop - 10)) : 0;
-    const sizeKey = `${width}:${availableHeight}:${this.bots.length}`;
+    const parent = this.canvas.parentElement;
+    const width = Math.max(320, parent?.clientWidth || 320);
+    const canvasTop = parent ? Math.max(0, Math.round(parent.offsetTop || 0)) : 0;
+    const bottomPadding = 8;
+    const viewportHeight = typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+      ? Math.max(0, Math.round(window.innerHeight - canvasTop - bottomPadding))
+      : 0;
+    const sizeKey = `${width}:${viewportHeight}:${this.bots.length}`;
     if (sizeKey === this.sizeKey) { this.draw(performance.now()); return; }
     this.sizeKey = sizeKey;
     const resized = Boolean(this.layout);
-    this.layout = createOfficeLayout(width, this.bots.length, { availableHeight });
+    this.layout = createOfficeLayout(width, this.bots.length, viewportHeight);
     this.graph = doorwayGraph(this.layout);
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(width * ratio);
@@ -386,8 +1094,15 @@ export class OfficeRenderer {
   draw(now) {
     if (!this.layout) return; const ctx = this.ctx; const theme = readTheme(); const colors = palette(theme); const layout = this.layout; const copy = strings(this.language); ctx.clearRect(0, 0, layout.width, layout.height);
     if (!this.atlas.meta || !this.atlas.props.complete || !this.atlas.chars.complete) { ctx.fillStyle = colors.sub; ctx.font = "13px system-ui"; text(ctx, "Loading furnished Marvis office…", layout.width / 2, layout.height / 2, colors.sub, "center"); return; }
-    drawArchitecture(ctx, layout, this.graph, colors, copy); drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage, this.requestRedraw); drawPantry(ctx, this.atlas, layout, colors, theme, now); drawSmoking(ctx, layout, colors, theme, now); drawRestroom(ctx, this.atlas, layout); drawExtra(ctx, layout, colors, theme);
-    this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: layout.rooms.decision.y + 44, w: 144, h: 107 }]; const stations = [];
+    const hasNeedsDecision = this.bots.some((bot) => Boolean(bot.needsDecision));
+    drawArchitecture(ctx, layout, this.graph, colors, copy);
+    drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage, this.requestRedraw, hasNeedsDecision);
+    drawPantry(ctx, this.atlas, layout, colors, theme, now);
+    drawSmoking(ctx, layout, colors, theme, now);
+    drawRestroom(ctx, this.atlas, layout, colors, theme);
+    drawExtra(ctx, layout, colors, theme);
+    const deskY = layout.fixtures?.decision?.deskY ?? (layout.rooms.decision.y + 106);
+    this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }]; const stations = [];
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now, this.bots); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; this.advance(actor, now); const seated = isSeatedAtDesk(actor, desk, now); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index], this.bots); drawChairIcon(ctx, desk, bot, index, stations[index], this.bots); });
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor || isSeatedAtDesk(actor, desk, now)) return; const assignment = assignmentFallback(this.assignment, bot); drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false); const bubble = bot.needsDecision ? drawBubble(ctx, bot, actor, layout, bot.decisionCount) : null; for (const target of hitTargets(desk, actor, bubble)) this.hitboxes.push({ ...target, bot }); });

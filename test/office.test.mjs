@@ -9,7 +9,7 @@ import {
   parseAskFromEvents,
 } from "../worker/orca-data.mjs";
 import { buildDecisionArgs, createOwnerStore, mergeRefreshSnapshot, OWNER_STORAGE_KEY } from "../worker/main.mjs";
-import { createOfficeLayout, DESK_GRID_CONFIG, roomSlotPoint } from "../panel/layout.js";
+import { createOfficeLayout, DESK_GRID_CONFIG, EXTRA_ROOM_MIN_BUILDING_H, LEFT_ROOM_MINS, roomSlotPoint } from "../panel/layout.js";
 import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import {
   doorwayGraph,
@@ -907,4 +907,140 @@ test("owner preset labels localize cleanly in zh and en with preset:marvis defau
     ownerPresetsForLocale("en").map(([, label]) => label),
     OWNER_PRESETS.map(([id]) => OWNER_PRESET_LABELS.en[id]),
   );
+});
+
+test("wide and narrow viewportHeight filling aligns column bottoms, activates extra meeting-nap room, and falls back safely", () => {
+  for (const fallbackArg of [undefined, 0, NaN, -120, {}]) {
+    const safeWide = createOfficeLayout(1040, 6, fallbackArg);
+    assert.ok(Number.isFinite(safeWide.height) && safeWide.buildingH >= 648);
+    assert.equal(safeWide.rooms.office.h, safeWide.buildingH);
+    const leftSum = safeWide.rooms.decision.h + safeWide.rooms.lounge.h + safeWide.rooms.restroom.h + 20;
+    assert.equal(leftSum, safeWide.buildingH);
+  }
+
+  // Tall viewport without triggering extra (< 960): fills viewport and keeps ~31/39/30% ratios with exact alignment.
+  const tallNoExtra = createOfficeLayout(1040, 6, 920);
+  assert.equal(tallNoExtra.buildingH, 920 - 32);
+  assert.equal(tallNoExtra.rooms.extra, null);
+  assert.equal(tallNoExtra.rooms.office.h, tallNoExtra.buildingH);
+  assert.equal(
+    tallNoExtra.rooms.restroom.y + tallNoExtra.rooms.restroom.h,
+    tallNoExtra.rooms.office.y + tallNoExtra.rooms.office.h,
+  );
+  const avail3 = tallNoExtra.buildingH - 20;
+  assert.ok(Math.abs(tallNoExtra.rooms.decision.h / avail3 - 0.31) < 0.03);
+  assert.ok(Math.abs(tallNoExtra.rooms.lounge.h / avail3 - 0.39) < 0.03);
+  assert.ok(Math.abs(tallNoExtra.rooms.restroom.h / avail3 - 0.30) < 0.03);
+
+  // Trigger extra via tall viewportHeight (buildingH >= 960) and via botCount >= 10.
+  for (const [botCount, viewportHeight] of [[6, 1040], [10, 0]]) {
+    const layout = createOfficeLayout(1040, botCount, viewportHeight);
+    assert.ok(layout.rooms.extra, `extra room expected for bots=${botCount}, vh=${viewportHeight}`);
+    assert.equal(layout.rooms.office.h, layout.buildingH);
+    if (viewportHeight > 0) assert.ok(layout.buildingH >= EXTRA_ROOM_MIN_BUILDING_H);
+    const summedLeft = layout.rooms.decision.h + layout.rooms.lounge.h + layout.rooms.restroom.h + layout.rooms.extra.h + 30;
+    assert.equal(summedLeft, layout.buildingH);
+    assert.equal(layout.rooms.extra.y + layout.rooms.extra.h, layout.rooms.office.y + layout.rooms.office.h);
+    assert.ok(layout.rooms.decision.h >= LEFT_ROOM_MINS.decision);
+    assert.ok(layout.rooms.lounge.h >= LEFT_ROOM_MINS.lounge);
+    assert.ok(layout.rooms.restroom.h >= LEFT_ROOM_MINS.lower);
+    assert.ok(layout.rooms.extra.h >= LEFT_ROOM_MINS.extra);
+
+    const graph = doorwayGraph(layout);
+    assert.ok(graph.nodes.door_extra && graph.nodes.extra_hub);
+    const slot = roomSlotPoint(layout, "extra", 0);
+    const route = routeToPoint(graph, layout.desks[0], layout.desks[0].id, "extra_hub", slot);
+    assert.ok(route && isOrthogonalPath(route));
+    assert.equal(hitsSolidWall(graph, route), false);
+    assert.equal(intersectsRect(route, layout.rooms.restroom), false);
+  }
+
+  // Narrow mode expands cleanly on tall viewports while keeping vertical order and room minimums.
+  const narrowBase = createOfficeLayout(360, 6, 0);
+  const narrowTall = createOfficeLayout(360, 6, 1280);
+  assert.equal(narrowTall.mode, "narrow");
+  assert.ok(narrowTall.height >= 1280);
+  assert.ok(narrowTall.rooms.decision.y < narrowTall.rooms.office.y);
+  assert.ok(narrowTall.rooms.office.y < narrowTall.rooms.lounge.y);
+  assert.ok(narrowTall.rooms.lounge.y < narrowTall.rooms.restroom.y);
+  assert.ok(narrowTall.rooms.lounge.h >= narrowBase.rooms.lounge.h);
+});
+
+test("tall wide office distributes desk rows uniformly within spacing limits while matching graph geometry", () => {
+  for (const [count, viewportHeight] of [[6, 920], [6, 1080], [8, 1040], [12, 1040], [16, 800]]) {
+    const layout = createOfficeLayout(1040, count, viewportHeight);
+    const graph = doorwayGraph(layout);
+    const cols = layout.deskColumns;
+    const rows = Math.ceil(count / cols);
+    const firstColYs = Array.from({ length: rows }, (_, row) => layout.desks[row * cols].y);
+    for (let r = 1; r < firstColYs.length; r += 1) {
+      const gap = firstColYs[r] - firstColYs[r - 1];
+      assert.ok(gap >= DESK_GRID_CONFIG.minCellHeight && gap <= DESK_GRID_CONFIG.maxCellHeight, `row gap ${gap} out of bounds`);
+      if (r >= 2) assert.ok(Math.abs(gap - (firstColYs[r - 1] - firstColYs[r - 2])) < 1e-6);
+    }
+    for (const desk of layout.desks) {
+      assert.ok(desk.y >= layout.rooms.office.y + DESK_GRID_CONFIG.topPadding);
+      assert.ok(desk.y <= layout.rooms.office.y + layout.rooms.office.h - DESK_GRID_CONFIG.bottomPadding);
+      assert.deepEqual(graph.nodes[desk.id], { x: Math.round(desk.x), y: Math.round(desk.y) });
+      assert.deepEqual(graph.nodes[`${desk.id}:hall`], { x: Math.round(layout.hall.x), y: Math.round(desk.side.y) });
+    }
+  }
+});
+
+test("decision, smoking, and washroom slots stay inside safe geometry and routes never cross walls, partition panels, or sink obstacles", () => {
+  const inside = (rect, pt, pad = 6) => (
+    pt.x >= rect.x + pad &&
+    pt.x <= rect.x + rect.w - pad &&
+    pt.y >= rect.y + pad &&
+    pt.y <= rect.y + rect.h - pad
+  );
+
+  for (const [width, botCount, viewportHeight] of [[700, 6, 820], [1040, 6, 1040], [360, 6, 0], [480, 7, 900]]) {
+    const layout = createOfficeLayout(width, botCount, viewportHeight);
+    const graph = doorwayGraph(layout);
+
+    // Decision visitor slots: distinct positions, clear inside decision room, clean routes.
+    const d0 = roomSlotPoint(layout, "decision", 0);
+    const d1 = roomSlotPoint(layout, "decision", 1);
+    assert.notDeepEqual(d0, d1);
+    assert.ok(inside(layout.rooms.decision, d0, 12) && inside(layout.rooms.decision, d1, 12));
+
+    // Smoking slots: both seats inside room bounds, separated, outside furniture obstacles, clean paths.
+    const s0 = roomSlotPoint(layout, "smoking", 0);
+    const s1 = roomSlotPoint(layout, "smoking", 1);
+    assert.notDeepEqual(s0, s1);
+    assert.ok(Math.hypot(s0.x - s1.x, s0.y - s1.y) >= 24);
+    assert.ok(inside(layout.rooms.smoking, s0, 14) && inside(layout.rooms.smoking, s1, 14));
+    for (const slot of [s0, s1]) {
+      const toSlot = routeToPoint(graph, layout.desks[0], layout.desks[0].id, "smoking_hub", slot);
+      const fromSlot = routeToPoint(graph, slot, "smoking_hub", layout.desks[0].id, layout.desks[0]);
+      for (const path of [toSlot, fromSlot]) {
+        assert.ok(path && isOrthogonalPath(path));
+        assert.equal(hitsSolidWall(graph, path), false, `${width}px smoking route hits wall`);
+        assert.equal(intersectsRect(path, layout.rooms.restroom), false);
+        for (const obstacle of graph.smokingObstacles) {
+          assert.equal(intersectsRect(path, obstacle), false, `${width}px smoking route crosses ${obstacle.kind}`);
+        }
+      }
+    }
+
+    // Washroom slot & obstacles: sink vanity + cubicle partitions present, route goes cleanly through cubicle doorway.
+    const washSlot = roomSlotPoint(layout, "washroom", 0);
+    assert.ok(inside(layout.rooms.restroom, washSlot, 10));
+    assert.ok(inside(layout.fixtures.washroom.cubicle, washSlot, 8));
+    assert.ok(graph.washroomObstacles.some((obs) => obs.kind === "sink_vanity"));
+    assert.ok(graph.washroomObstacles.some((obs) => obs.kind === "cubicle_partition"));
+
+    for (const desk of layout.desks) {
+      const toWash = routeToPoint(graph, desk, desk.id, "restroom_hub", washSlot);
+      const backDesk = routeToPoint(graph, washSlot, "restroom_hub", desk.id, desk);
+      for (const path of [toWash, backDesk]) {
+        assert.ok(path && isOrthogonalPath(path));
+        assert.equal(hitsSolidWall(graph, path), false, `${width}px ${desk.id} washroom route hits wall or partition`);
+        for (const obstacle of graph.washroomObstacles) {
+          assert.equal(intersectsRect(path, obstacle), false, `${width}px ${desk.id} washroom route crosses ${obstacle.kind}`);
+        }
+      }
+    }
+  }
 });
