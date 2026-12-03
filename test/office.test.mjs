@@ -81,7 +81,12 @@ import {
   isActivelyWalking,
   isBoss,
   isSeatedAtDesk,
+  NAME_PILL_GAP_X,
+  NAME_PILL_GAP_Y,
   NAME_PILL_HEIGHT,
+  NAME_PILL_MARGIN,
+  NONSEATED_OVERLAY_RENDER_PLAN,
+  nonseatedPillBounds,
   OCCUPIED_STATION_RENDER_PLAN,
   orderBotsStably,
   RENDER_LOOP_CADENCE,
@@ -89,6 +94,7 @@ import {
   renderFrameIntervalMs,
   REQUIRED_PROP_KEYS,
   resolveActorPose,
+  resolveNamePillLayout,
   scarfFor,
   smokingMotionAt,
   sofaMotionAt,
@@ -2186,4 +2192,141 @@ test("wide and narrow treadmill slot, scale, belt rect, name pill, and non-entry
       for (const obs of allObstacles) assert.equal(intersectsRect(path, obs), false, `${width}px treadmill path crosses ${obs.kind}`);
     }
   }
+});
+
+function assertPillsValid(resolved, expectedOrder = null) {
+  const gapOverlap = (a, b) => (
+    a.x < b.x + b.w + NAME_PILL_GAP_X &&
+    a.x + a.w + NAME_PILL_GAP_X > b.x &&
+    a.y < b.y + b.h + NAME_PILL_GAP_Y &&
+    a.y + a.h + NAME_PILL_GAP_Y > b.y
+  );
+  if (expectedOrder) assert.deepEqual(resolved.map((p) => p.text), expectedOrder);
+  for (let i = 0; i < resolved.length; i += 1) {
+    const a = resolved[i];
+    if (a.bounds) {
+      assert.ok(a.x >= a.bounds.x + NAME_PILL_MARGIN, `${a.text} x=${a.x} escapes left ${a.bounds.x + NAME_PILL_MARGIN}`);
+      assert.ok(a.x + a.w <= a.bounds.x + a.bounds.w - NAME_PILL_MARGIN, `${a.text} right=${a.x + a.w} escapes ${a.bounds.x + a.bounds.w - NAME_PILL_MARGIN}`);
+      assert.ok(a.y >= a.bounds.y + NAME_PILL_MARGIN, `${a.text} y=${a.y} escapes top ${a.bounds.y + NAME_PILL_MARGIN}`);
+      assert.ok(a.y + a.h <= a.bounds.y + a.bounds.h - NAME_PILL_MARGIN, `${a.text} bottom=${a.y + a.h} escapes ${a.bounds.y + a.bounds.h - NAME_PILL_MARGIN}`);
+    }
+    for (let j = i + 1; j < resolved.length; j += 1) {
+      const b = resolved[j];
+      assert.equal(gapOverlap(a, b), false, `${a.text} (${a.x},${a.y},${a.w},${a.h}) collides with ${b.text} (${b.x},${b.y},${b.w},${b.h})`);
+    }
+  }
+}
+
+test("sofa and smoking two-person nonseated name pills resolve without overlap or room escape", () => {
+  for (const [width, bots, vh] of [[1040, 6, 903], [700, 6, 820]]) {
+    const layout = createOfficeLayout(width, bots, vh);
+
+    // Sofa pair matching real occupant names ("需求调研", "Bots Creator").
+    const sofaBounds = nonseatedPillBounds({ actor: layout.slots.sofa[0], zone: "sofa", layout, walking: false });
+    const sofaInputs = [
+      { text: "需求调研", w: 56, slot: layout.slots.sofa[0] },
+      { text: "Bots Creator", w: 82, slot: layout.slots.sofa[1] },
+    ].map(({ text, w, slot }) => Object.freeze({
+      x: Math.round(slot.x - w / 2),
+      y: standingNamePillY({ actor: slot, zone: "sofa", layout, walking: false }),
+      w,
+      h: NAME_PILL_HEIGHT,
+      text,
+      bounds: sofaBounds,
+      zone: "sofa",
+    }));
+    const sofaResolved = resolveNamePillLayout(sofaInputs);
+    assertPillsValid(sofaResolved, ["需求调研", "Bots Creator"]);
+    assert.equal(sofaResolved[0].y, sofaResolved[1].y, `${width}px sofa pair should resolve on one below-sofa row`);
+    assert.ok(sofaResolved[0].y > layout.fixtures.lounge.sofa.y + 22, `${width}px sofa pill jumped onto cushions`);
+
+    // Smoking pair matching real occupant names ("前端设计", "个人助理").
+    const smokeBounds = nonseatedPillBounds({ actor: layout.slots.smoking[0], zone: "smoking", layout, walking: false });
+    const smokeInputs = [
+      { text: "前端设计", w: 56, slot: layout.slots.smoking[0] },
+      { text: "个人助理", w: 56, slot: layout.slots.smoking[1] },
+    ].map(({ text, w, slot }) => Object.freeze({
+      x: Math.round(slot.x - w / 2),
+      y: standingNamePillY({ actor: slot, zone: "smoking", layout, walking: false }),
+      w,
+      h: NAME_PILL_HEIGHT,
+      text,
+      bounds: smokeBounds,
+      zone: "smoking",
+    }));
+    const smokeResolved = resolveNamePillLayout(smokeInputs);
+    assertPillsValid(smokeResolved, ["前端设计", "个人助理"]);
+  }
+});
+
+test("coffee, decision, narrow vertical stagger, and pathological bounded name-pill fallback", () => {
+  const layout = createOfficeLayout(1040, 6, 903);
+
+  // Close coffee pair in lounge.
+  const coffeeBounds = nonseatedPillBounds({ actor: layout.slots.coffee[0], zone: "coffee", layout, walking: false });
+  const coffeeResolved = resolveNamePillLayout([
+    Object.freeze({ x: Math.round(layout.slots.coffee[0].x - 36), y: standingNamePillY({ actor: layout.slots.coffee[0], zone: "coffee", layout }), w: 72, h: NAME_PILL_HEIGHT, text: "运维部署", bounds: coffeeBounds }),
+    Object.freeze({ x: Math.round(layout.slots.coffee[1].x - 41), y: standingNamePillY({ actor: layout.slots.coffee[1], zone: "coffee", layout }), w: 82, h: NAME_PILL_HEIGHT, text: "Bots Creator", bounds: coffeeBounds }),
+  ]);
+  assertPillsValid(coffeeResolved, ["运维部署", "Bots Creator"]);
+
+  // Close decision waiting queue (3 bots near center).
+  const decBounds = nonseatedPillBounds({ actor: layout.slots.decision[0], zone: "decision", layout, walking: false });
+  const decResolved = resolveNamePillLayout([
+    Object.freeze({ x: Math.round(layout.slots.decision[0].x - 32), y: standingNamePillY({ actor: layout.slots.decision[0], zone: "decision", layout }), w: 64, h: NAME_PILL_HEIGHT, text: "需求调研", bounds: decBounds }),
+    Object.freeze({ x: Math.round(layout.slots.decision[2].x - 41), y: standingNamePillY({ actor: layout.slots.decision[2], zone: "decision", layout }), w: 82, h: NAME_PILL_HEIGHT, text: "Bots Creator", bounds: decBounds }),
+    Object.freeze({ x: Math.round(layout.slots.decision[1].x - 32), y: standingNamePillY({ actor: layout.slots.decision[1], zone: "decision", layout }), w: 64, h: NAME_PILL_HEIGHT, text: "前端设计", bounds: decBounds }),
+  ]);
+  assertPillsValid(decResolved, ["需求调研", "Bots Creator", "前端设计"]);
+
+  // Narrow room / long-name conflict where horizontal pair push cannot fit -> vertical stagger downward first.
+  const narrowBounds = { x: 10, y: 10, w: 130, h: 90 };
+  const downStagger = resolveNamePillLayout([
+    Object.freeze({ x: 20, y: 20, w: 80, h: NAME_PILL_HEIGHT, text: "LongAgentOne", bounds: narrowBounds }),
+    Object.freeze({ x: 35, y: 20, w: 80, h: NAME_PILL_HEIGHT, text: "LongAgentTwo", bounds: narrowBounds }),
+  ]);
+  assertPillsValid(downStagger, ["LongAgentOne", "LongAgentTwo"]);
+  assert.equal(downStagger[1].y, 20 + NAME_PILL_HEIGHT + 3);
+
+  // Near bottom boundary -> downward stagger out of bounds, so falls back upward by -(h + 3).
+  const upStagger = resolveNamePillLayout([
+    Object.freeze({ x: 20, y: 74, w: 80, h: NAME_PILL_HEIGHT, text: "BottomOne", bounds: narrowBounds }),
+    Object.freeze({ x: 35, y: 74, w: 80, h: NAME_PILL_HEIGHT, text: "BottomTwo", bounds: narrowBounds }),
+  ]);
+  assertPillsValid(upStagger, ["BottomOne", "BottomTwo"]);
+  assert.ok(upStagger[1].y <= upStagger[0].y - (NAME_PILL_HEIGHT + 3));
+
+  // Pathological tiny room where separation is mathematically impossible -> bounded least-overlap without escape.
+  const tinyBounds = { x: 0, y: 0, w: 90, h: 42 };
+  const pathological = resolveNamePillLayout([
+    Object.freeze({ x: 10, y: 10, w: 80, h: NAME_PILL_HEIGHT, text: "GiantLabelA", bounds: tinyBounds }),
+    Object.freeze({ x: 10, y: 10, w: 80, h: NAME_PILL_HEIGHT, text: "GiantLabelB", bounds: tinyBounds }),
+    Object.freeze({ x: 10, y: 10, w: 80, h: NAME_PILL_HEIGHT, text: "GiantLabelC", bounds: tinyBounds }),
+  ]);
+  assert.equal(pathological.length, 3);
+  for (const pill of pathological) {
+    assert.ok(pill.x >= tinyBounds.x + NAME_PILL_MARGIN && pill.y >= tinyBounds.y + NAME_PILL_MARGIN);
+    assert.ok(pill.y + pill.h <= tinyBounds.y + tinyBounds.h - NAME_PILL_MARGIN);
+  }
+});
+
+test("name-pill resolver never mutates caller inputs and nonseated overlay plan renders pills after characters and before Needs-you bubbles", () => {
+  const sharedBounds = Object.freeze({ x: 10, y: 10, w: 200, h: 120 });
+  const input = Object.freeze([
+    Object.freeze({ x: 40, y: 50, w: 68, h: NAME_PILL_HEIGHT, text: "Alpha", bounds: sharedBounds }),
+    Object.freeze({ x: 60, y: 50, w: 68, h: NAME_PILL_HEIGHT, text: "Beta", bounds: sharedBounds }),
+  ]);
+  const resolved = resolveNamePillLayout(input);
+  assert.deepEqual(input[0], { x: 40, y: 50, w: 68, h: NAME_PILL_HEIGHT, text: "Alpha", bounds: sharedBounds });
+  assert.deepEqual(input[1], { x: 60, y: 50, w: 68, h: NAME_PILL_HEIGHT, text: "Beta", bounds: sharedBounds });
+  assert.notEqual(resolved[0], input[0]);
+  assert.notEqual(resolved[1], input[1]);
+  assertPillsValid(resolved, ["Alpha", "Beta"]);
+
+  assert.deepEqual(NONSEATED_OVERLAY_RENDER_PLAN, ["characters", "namePills", "decisionBubbles"]);
+  const rendererSrc = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
+  const charsIdx = rendererSrc.indexOf("buildOfficeRenderOrder({ stations, walkers })");
+  const pillsIdx = rendererSrc.indexOf("resolveNamePillLayout(pendingNamePills)");
+  const bubbleIdx = rendererSrc.indexOf("drawBubble(ctx, bot, actor, layout, bot.decisionCount)");
+  assert.ok(charsIdx > 0 && pillsIdx > charsIdx && bubbleIdx > pillsIdx);
 });

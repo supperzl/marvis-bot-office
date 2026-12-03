@@ -26,6 +26,11 @@ export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
 export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, walk_up: WALK_VERTICAL_FPS, walk_down: WALK_VERTICAL_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
 export const HALF_BODY_DESK_STATES = Object.freeze(["working", "standby", "sleep"]);
 export const NAME_PILL_HEIGHT = 18;
+export const NAME_PILL_MARGIN = 4;
+export const NAME_PILL_GAP_X = 3;
+export const NAME_PILL_GAP_Y = 2;
+export const NAME_PILL_STAGGER_GAP = 3;
+export const NONSEATED_OVERLAY_RENDER_PLAN = Object.freeze(["characters", "namePills", "decisionBubbles"]);
 export const TREADMILL_SCALE_FACTOR = 0.92;
 export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, microMs: 80, idleMs: 125 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
@@ -1236,26 +1241,277 @@ export function standingNamePillY({ actor = {}, zone = "", layout = null, walkin
   return Math.min(minY, maxY);
 }
 
-function drawNamePill(ctx, bot, actor, desk, standing, colors, zone = "", layout = null, walking = false) {
+export function nonseatedPillBounds({ actor = {}, zone = "", layout = null, walking = false } = {}) {
+  if (!layout) return null;
+  const canvasBounds = { x: 0, y: 0, w: Math.max(0, Number(layout.width || 0)), h: Math.max(0, Number(layout.height || 0)) };
+  const rooms = layout.rooms || {};
+  let room = null;
+  if (!walking) {
+    if (zone === "decision") room = rooms.decision;
+    else if (zone === "coffee" || zone === "sofa" || zone === "treadmill") room = rooms.lounge;
+    else if (zone === "smoking") room = rooms.smoking;
+    else if (zone === "washroom") room = rooms.restroom;
+    else if (zone === "extra") room = rooms.extra;
+  }
+  if (!room) {
+    const ax = Number(actor?.x);
+    const ay = Number(actor?.y);
+    if (Number.isFinite(ax) && Number.isFinite(ay)) {
+      for (const cand of Object.values(rooms)) {
+        if (cand && ax >= cand.x && ax <= cand.x + cand.w && ay >= cand.y && ay <= cand.y + cand.h) {
+          room = cand;
+          break;
+        }
+      }
+    }
+  }
+  if (!room) return canvasBounds;
+  if (!walking && zone === "treadmill" && room === rooms.lounge) {
+    const doorGuard = layout.mode === "narrow" ? layout.fixtures?.washroom?.doorX : layout.fixtures?.lounge?.spineX;
+    if (Number.isFinite(doorGuard)) {
+      const leftEdge = Math.max(room.x, Math.round(doorGuard + 8));
+      const trimmedW = room.x + room.w - leftEdge;
+      if (trimmedW >= 60) return { x: leftEdge, y: room.y, w: trimmedW, h: room.h };
+    }
+  }
+  return { x: room.x, y: room.y, w: room.w, h: room.h };
+}
+
+function pillBoundsLimits(pill) {
+  const bounds = pill?.bounds;
+  const w = Math.max(0, Number(pill?.w || 0));
+  const h = Math.max(0, Number(pill?.h || NAME_PILL_HEIGHT));
+  if (!bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) || !Number.isFinite(bounds.w) || !Number.isFinite(bounds.h)) {
+    return { minX: -Infinity, maxX: Infinity, minY: -Infinity, maxY: Infinity };
+  }
+  const minX = bounds.x + NAME_PILL_MARGIN;
+  const maxX = Math.max(minX, bounds.x + bounds.w - w - NAME_PILL_MARGIN);
+  const minY = bounds.y + NAME_PILL_MARGIN;
+  const maxY = Math.max(minY, bounds.y + bounds.h - h - NAME_PILL_MARGIN);
+  return { minX, maxX, minY, maxY };
+}
+
+function pillsOverlap(a, b, gapX = NAME_PILL_GAP_X, gapY = NAME_PILL_GAP_Y) {
+  return (
+    a.x < b.x + b.w + gapX &&
+    a.x + a.w + gapX > b.x &&
+    a.y < b.y + b.h + gapY &&
+    a.y + a.h + gapY > b.y
+  );
+}
+
+function overlapArea(a, b, gapX = 0, gapY = 0) {
+  const ox = Math.max(0, Math.min(a.x + a.w + gapX, b.x + b.w) - Math.max(a.x, b.x - gapX));
+  const oy = Math.max(0, Math.min(a.y + a.h + gapY, b.y + b.h) - Math.max(a.y, b.y - gapY));
+  return ox * oy;
+}
+
+export function resolveNamePillLayout(pills = []) {
+  if (!Array.isArray(pills) || !pills.length) return [];
+  const placed = [];
+
+  const fitsAlone = (cand, list, skipIdx = -1) => {
+    const lim = pillBoundsLimits(cand);
+    if (cand.x < lim.minX || cand.x > lim.maxX || cand.y < lim.minY || cand.y > lim.maxY) return false;
+    for (let j = 0; j < list.length; j += 1) {
+      if (j === skipIdx) continue;
+      if (pillsOverlap(cand, list[j])) return false;
+    }
+    return true;
+  };
+
+  const rowCandidatesX = (cand, rowY, list, baseX) => {
+    const lim = pillBoundsLimits(cand);
+    const xs = [clamp(baseX, lim.minX, lim.maxX)];
+    for (const other of list) {
+      const sameRowBand = rowY < other.y + other.h + NAME_PILL_GAP_Y && rowY + cand.h + NAME_PILL_GAP_Y > other.y;
+      if (!sameRowBand) continue;
+      xs.push(clamp(other.x - cand.w - NAME_PILL_GAP_X, lim.minX, lim.maxX));
+      xs.push(clamp(other.x + other.w + NAME_PILL_GAP_X, lim.minX, lim.maxX));
+    }
+    xs.push(lim.minX, lim.maxX);
+    const seen = new Set();
+    return xs
+      .map((x) => Math.round(x))
+      .filter((x) => {
+        if (seen.has(x)) return false;
+        seen.add(x);
+        return true;
+      })
+      .sort((a, b) => Math.abs(a - baseX) - Math.abs(b - baseX) || a - b);
+  };
+
+  for (let i = 0; i < pills.length; i += 1) {
+    const src = pills[i] || {};
+    const w = Math.max(0, Math.round(Number(src.w || 0)));
+    const h = Math.max(1, Math.round(Number(src.h || NAME_PILL_HEIGHT)));
+    const entry = { ...src, w, h };
+    const lim = pillBoundsLimits(entry);
+    const initX = clamp(Math.round(Number(src.x || 0)), lim.minX, lim.maxX);
+    const initY = clamp(Math.round(Number(src.y || 0)), lim.minY, lim.maxY);
+    let cand = { ...entry, x: initX, y: initY };
+
+    if (!placed.some((other) => pillsOverlap(cand, other))) {
+      placed.push(cand);
+      continue;
+    }
+
+    // 1. Try symmetric horizontal pair push against a single colliding pill on the same row.
+    let resolved = false;
+    const blockers = [];
+    for (let j = 0; j < placed.length; j += 1) {
+      if (pillsOverlap(cand, placed[j])) blockers.push(j);
+    }
+    if (blockers.length === 1) {
+      const bIdx = blockers[0];
+      const partner = placed[bIdx];
+      const pLim = pillBoundsLimits(partner);
+      const partnerCenter = partner.x + partner.w / 2;
+      const candCenter = cand.x + cand.w / 2;
+      const partnerIsLeft = Math.abs(partnerCenter - candCenter) < 1e-6 ? partner.x <= cand.x : partnerCenter < candCenter;
+      const left = partnerIsLeft ? { pill: partner, lim: pLim, isPartner: true } : { pill: cand, lim, isPartner: false };
+      const right = partnerIsLeft ? { pill: cand, lim, isPartner: false } : { pill: partner, lim: pLim, isPartner: true };
+      const need = left.pill.x + left.pill.w + NAME_PILL_GAP_X - right.pill.x;
+      if (need > 0) {
+        const halfLeft = Math.ceil(need / 2);
+        const halfRight = need - halfLeft;
+        const maxLeftPush = Math.max(0, left.pill.x - left.lim.minX);
+        const maxRightPush = Math.max(0, right.lim.maxX - right.pill.x);
+        let shiftLeft = Math.min(halfLeft, maxLeftPush);
+        let shiftRight = Math.min(halfRight, maxRightPush);
+        const rem = need - shiftLeft - shiftRight;
+        if (rem > 0) {
+          const extraLeft = Math.min(rem, maxLeftPush - shiftLeft);
+          shiftLeft += extraLeft;
+          shiftRight += Math.min(rem - extraLeft, maxRightPush - shiftRight);
+        }
+        if (shiftLeft + shiftRight >= need) {
+          const nextPartner = { ...partner, x: Math.round(partnerIsLeft ? partner.x - shiftLeft : partner.x + shiftRight) };
+          const nextCand = { ...cand, x: Math.round(partnerIsLeft ? cand.x + shiftRight : cand.x - shiftLeft) };
+          if (fitsAlone(nextPartner, placed, bIdx) && fitsAlone(nextCand, placed, bIdx) && !pillsOverlap(nextPartner, nextCand)) {
+            placed[bIdx] = nextPartner;
+            placed.push(nextCand);
+            resolved = true;
+          }
+        }
+      }
+    }
+    if (resolved) continue;
+
+    // 2. Try bounded horizontal slide on the original row before vertical stagger.
+    for (const rx of rowCandidatesX(cand, initY, placed, initX)) {
+      const trial = { ...cand, x: rx, y: initY };
+      if (fitsAlone(trial, placed)) {
+        placed.push(trial);
+        resolved = true;
+        break;
+      }
+    }
+    if (resolved) continue;
+
+    // 3. Vertically stagger: prefer downward by (h + 3), else upward by (h + 3), bounded loop.
+    const stepY = h + NAME_PILL_STAGGER_GAP;
+    const candidateYs = [];
+    const seenY = new Set([initY]);
+    for (let k = 1; k <= 12; k += 1) {
+      for (const rawY of [initY + k * stepY, initY - k * stepY]) {
+        if (rawY < lim.minY || rawY > lim.maxY || seenY.has(rawY)) continue;
+        seenY.add(rawY);
+        candidateYs.push(rawY);
+      }
+    }
+    for (const edgeY of [Math.round(lim.maxY), Math.round(lim.minY)]) {
+      if (!seenY.has(edgeY)) {
+        seenY.add(edgeY);
+        candidateYs.push(edgeY);
+      }
+    }
+    for (const ry of candidateYs) {
+      for (const rx of rowCandidatesX(cand, ry, placed, initX)) {
+        const trial = { ...cand, x: rx, y: ry };
+        if (fitsAlone(trial, placed)) {
+          placed.push(trial);
+          resolved = true;
+          break;
+        }
+      }
+      if (resolved) break;
+    }
+    if (resolved) continue;
+
+    // 4. Deterministic bounded least-overlap fallback for pathological constrained boxes.
+    const yOptions = [initY, ...candidateYs];
+    const minXi = Math.round(lim.minX);
+    const maxXi = Math.round(lim.maxX);
+    const midXi = Math.round((minXi + maxXi) / 2);
+    let best = cand;
+    let bestScore = null;
+    for (const ry of yOptions) {
+      const xs = [...new Set([...rowCandidatesX(cand, ry, placed, initX), minXi, midXi, maxXi])];
+      for (const rx of xs) {
+        const trial = { ...cand, x: clamp(rx, minXi, maxXi), y: clamp(ry, Math.round(lim.minY), Math.round(lim.maxY)) };
+        let bodyOv = 0;
+        let gapOv = 0;
+        for (const other of placed) {
+          bodyOv += overlapArea(trial, other, 0, 0);
+          gapOv += overlapArea(trial, other, NAME_PILL_GAP_X, NAME_PILL_GAP_Y);
+        }
+        const dist = Math.abs(trial.x - initX) + Math.abs(trial.y - initY);
+        if (
+          !bestScore ||
+          bodyOv < bestScore.bodyOv ||
+          (bodyOv === bestScore.bodyOv && (
+            gapOv < bestScore.gapOv ||
+            (gapOv === bestScore.gapOv && (
+              dist < bestScore.dist ||
+              (dist === bestScore.dist && (trial.y < best.y || (trial.y === best.y && trial.x < best.x)))
+            ))
+          ))
+        ) {
+          best = trial;
+          bestScore = { bodyOv, gapOv, dist };
+        }
+      }
+    }
+    placed.push(best);
+  }
+  return placed;
+}
+
+function drawResolvedNamePill(ctx, pill, colors) {
   ctx.save();
   ctx.font = "650 10px system-ui";
-  const width = ctx.measureText(bot.name).width + 16;
-  const y = standing ? standingNamePillY({ actor, zone, layout, walking }) : desk.y + 65;
-  const room = standing && (zone === "sofa" || (!walking && zone === "treadmill")) ? layout?.rooms?.lounge : null;
-  let minX = room ? room.x + 4 : -Infinity;
-  if (room && !walking && zone === "treadmill") {
-    const doorGuard = layout?.mode === "narrow" ? layout?.fixtures?.washroom?.doorX : layout?.fixtures?.lounge?.spineX;
-    if (Number.isFinite(doorGuard)) minX = Math.max(minX, doorGuard + 12);
-  }
-  const maxX = room ? Math.max(room.x + 4, room.x + room.w - width - 4) : Infinity;
-  const x = room ? clamp(actor.x - width / 2, Math.min(minX, maxX), maxX) : actor.x - width / 2;
-  rr(ctx, x, y, width, NAME_PILL_HEIGHT, 9);
+  rr(ctx, pill.x, pill.y, pill.w, pill.h, 9);
   ctx.fillStyle = colors.card;
   ctx.fill();
   ctx.strokeStyle = colors.border;
   ctx.stroke();
-  text(ctx, bot.name, x + width / 2, y + 12.5, colors.fg, "center");
+  text(ctx, pill.text, pill.x + pill.w / 2, pill.y + 12.5, colors.fg, "center");
   ctx.restore();
+}
+
+function drawNamePill(ctx, bot, actor, desk, standing, colors, zone = "", layout = null, walking = false, pendingNamePills = null) {
+  ctx.save();
+  ctx.font = "650 10px system-ui";
+  const width = Math.ceil(ctx.measureText(bot.name).width + 16);
+  ctx.restore();
+  const y = standing ? standingNamePillY({ actor, zone, layout, walking }) : desk.y + 65;
+  const x = Math.round(actor.x - width / 2);
+  const pill = {
+    x,
+    y,
+    w: width,
+    h: NAME_PILL_HEIGHT,
+    text: bot.name,
+    bounds: standing ? nonseatedPillBounds({ actor, zone, layout, walking }) : null,
+    zone,
+  };
+  if (standing && pendingNamePills) {
+    pendingNamePills.push(pill);
+    return;
+  }
+  const [resolved] = pill.bounds ? resolveNamePillLayout([pill]) : [pill];
+  drawResolvedNamePill(ctx, resolved, colors);
 }
 
 function drawBubble(ctx, bot, actor, layout, count) { const value = count > 3 ? `Needs you +${count - 1}` : `Needs you · #${bot.needsYouItems?.[0]?.number || "?"}`; ctx.save(); ctx.font = "700 10px system-ui"; const width = Math.min(134, ctx.measureText(value).width + 16); const room = layout.rooms.decision; const x = clamp(actor.x - width / 2, room.x + 12, room.x + room.w - width - 12); const y = clamp(actor.y - 92, room.y + 47, room.y + room.h - 55); rr(ctx, x, y, width, 24, 9); ctx.fillStyle = "#dc2626"; ctx.fill(); text(ctx, value, x + width / 2, y + 16, "#fff", "center"); ctx.restore(); return { x, y, w: width, h: 24 }; }
@@ -1502,7 +1758,7 @@ function zoneTargetCenterX(layout, zone) {
   return null;
 }
 
-function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, seated) {
+function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, seated, pendingNamePills = null) {
   const waitingStart = Boolean(actor.plan) && now < Number(actor.beganAt || 0);
   const zone = waitingStart ? actor.originZone || "desk" : assignment.zone || "desk";
   const walking = isActivelyWalking(actor, now);
@@ -1574,7 +1830,7 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
     }
     ctx.restore();
   }
-  if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors, zone, layout, walking);
+  if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors, zone, layout, walking, pendingNamePills);
 }
 
 export class OfficeRenderer {
@@ -1703,6 +1959,7 @@ export class OfficeRenderer {
     drawOfficeDecor(ctx, layout, colors, theme);
     const deskY = layout.fixtures?.decision?.deskY ?? (layout.rooms.decision.y + 106);
     this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }];
+    const pendingNamePills = [];
     for (const entry of buildOfficeRenderOrder({ stations, walkers })) {
       if (entry.kind === "station") {
         const { bot, index, desk, actor, bounds, seated } = entry;
@@ -1710,8 +1967,11 @@ export class OfficeRenderer {
         if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, bounds, this.bots); drawChairIcon(ctx, desk, bot, index, bounds, this.bots);
       } else {
         const { bot, index, desk, actor, assignment } = entry;
-        drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false);
+        drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false, pendingNamePills);
       }
+    }
+    for (const pill of resolveNamePillLayout(pendingNamePills)) {
+      drawResolvedNamePill(ctx, pill, colors);
     }
     for (const station of stations) {
       if (!station.seated) continue;
