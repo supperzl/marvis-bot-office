@@ -1,5 +1,5 @@
 import { BUILDING_SHELL_CONFIG, createOfficeLayout, roomSlotPoint } from "./layout.js";
-import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, WALK_VERTICAL_FPS, walkDirectionFor } from "./pathfinding.js";
+import { doorwayGraph, facingForDelta, nearestReachableNode, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, WALK_VERTICAL_FPS, walkDirectionFor } from "./pathfinding.js";
 import { readTheme, subscribeThemeChanges } from "./theme.js";
 import { SpriteAtlas } from "./sprites.js";
 import { drawOwner } from "./owner-presets.js";
@@ -1124,7 +1124,50 @@ function drawOfficeDecor(ctx, layout, colors, theme) {
   }
 }
 
-function stationBounds(atlas, desk, boss) { const scale = boss ? .42 : .44; const deskSize = propFrame(atlas, boss ? "desk_boss" : "desk", scale); const chairSize = propFrame(atlas, boss ? "chair_boss" : "chair", scale); const top = desk.y - deskSize.h / 2; const chairTop = top + deskSize.h * (boss ? .56 : .48); return { scale, deskSize, chairSize, left: desk.x - deskSize.w / 2, top, screenY: top - deskSize.h * (boss ? .04 : .25), chairTop }; }
+export function stationBounds(atlas, desk, boss) {
+  const scale = boss ? .42 : .44;
+  const deskSize = propFrame(atlas, boss ? "desk_boss" : "desk", scale);
+  const chairSize = propFrame(atlas, boss ? "chair_boss" : "chair", scale);
+  const top = desk.y - deskSize.h / 2;
+  const chairTop = top + deskSize.h * (boss ? .56 : .48);
+  return {
+    scale,
+    deskSize,
+    chairSize,
+    left: desk.x - deskSize.w / 2,
+    top,
+    deskBottom: top + deskSize.h,
+    screenY: top - deskSize.h * (boss ? .04 : .25),
+    chairTop,
+    chairBottom: chairTop + chairSize.h,
+  };
+}
+
+export function deskWalkTarget(desk) {
+  const entry = desk?.seatEntry || desk;
+  return { x: Math.round(entry?.x || 0), y: Math.round(entry?.y || 0) };
+}
+
+export function buildOfficeRenderOrder({ stations = [], walkers = [] } = {}) {
+  const items = [
+    ...(stations || []).map((station) => ({
+      ...station,
+      kind: "station",
+      baseline: Number(station.baseline ?? station.chairBottom ?? 0),
+    })),
+    ...(walkers || []).map((walker) => ({
+      ...walker,
+      kind: "walker",
+      baseline: Number(walker.baseline ?? (Number(walker.actor?.y || 0) + 20)),
+    })),
+  ];
+  return items.sort((a, b) => {
+    const diff = a.baseline - b.baseline;
+    if (Math.abs(diff) > 1e-6) return diff;
+    if (a.kind !== b.kind) return a.kind === "station" ? -1 : 1;
+    return (a.index || 0) - (b.index || 0);
+  });
+}
 
 function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now, bots) {
   const boss = isBoss(bot, index, bots); const bounds = stationBounds(atlas, desk, boss); const deskKey = boss ? "desk_boss" : "desk"; const shadowKey = boss ? "shadow_boss" : "shadow"; drawProp(ctx, atlas, shadowKey, bounds.left - bounds.deskSize.w * .26, bounds.top + bounds.deskSize.h * (boss ? .52 : .44), bounds.scale * .84, .42); drawProp(ctx, atlas, deskKey, bounds.left, bounds.top, bounds.scale);
@@ -1281,8 +1324,9 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
   const targetCenterX = zoneTargetCenterX(layout, zone);
   const pose = resolveActorPose({ bot, actor, zone, seated, walking, now, ownerCenterX, slot, targetCenterX });
   const scale = seated ? DESK_SEAT_RENDER.scale : layout.mode === "wide" ? .57 : .48;
+  const drawX = seated ? desk.x : actor.x;
   const y = seated ? stationBounds(atlas, desk, isBoss(bot, index)).chairTop + DESK_SEAT_RENDER.bottomOffset : actor.y + 20 + pose.bobY;
-  const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, pose.state, actor.x, y, scale, pose.frame, pose.facing) || { width: 42, height: 62 };
+  const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, pose.state, drawX, y, scale, pose.frame, pose.facing) || { width: 42, height: 62 };
   const dir = pose.facing === -1 ? -1 : 1;
   if (!seated && zone === "coffee" && !walking) {
     const cupX = dir === -1 ? actor.x + sprite.width * .18 : actor.x - sprite.width * .52;
@@ -1371,7 +1415,7 @@ export class OfficeRenderer {
       const zone = assignment.zone || "desk";
       const target = ZONE_DEST[zone] || desk.id;
       const slot = roomSlotPoint(this.layout, zone, assignment.slot || 0);
-      const dest = slot ? { x: Math.round(slot.x), y: Math.round(slot.y) } : { x: Math.round(desk.x), y: Math.round(desk.y) };
+      const dest = slot ? { x: Math.round(slot.x), y: Math.round(slot.y) } : deskWalkTarget(desk);
       const destId = `${target}:${zone}:${assignment.slot || 0}`;
       const actor = this.actors.get(bot.id) || {
         x: dest.x, y: dest.y, target, zone, destId, node: target, originTarget: target, originZone: zone, plan: null, beganAt: 0, facing: 1, moveDx: 0, moveDy: 0,
@@ -1379,7 +1423,9 @@ export class OfficeRenderer {
       if (actor.destId !== destId) {
         if (!actor.plan) { actor.originTarget = actor.target; actor.originZone = actor.zone || "desk"; }
         else if (now >= actor.beganAt) { actor.originTarget = null; actor.originZone = "desk"; }
-        const fromNode = (!actor.plan || now < actor.beganAt) && actor.node && this.graph.nodes[actor.node] ? actor.node : this.nearestNode(actor.x, actor.y) || desk.id;
+        const fromNode = (!actor.plan || now < actor.beganAt) && actor.node && this.graph.nodes[actor.node]
+          ? actor.node
+          : this.nearestNode(actor.x, actor.y, { allowDeskIds: [desk.id], targetNode: target, allowRestroom: target === "restroom_hub" || actor.node === "restroom_hub" }) || desk.id;
         const path = routeToPoint(this.graph, actor, fromNode, target, dest);
         const plan = path ? travelPlan(path, WALK_SPEED, actor.facing) : null;
         actor.plan = plan?.segments?.length ? plan : null;
@@ -1393,7 +1439,7 @@ export class OfficeRenderer {
       } else if (!actor.plan) {
         actor.x = dest.x; actor.y = dest.y; actor.moveDx = 0; actor.moveDy = 0; actor.node = target; actor.originTarget = target; actor.originZone = zone;
       } else if (resized && actor.plan) {
-        const fromNode = this.nearestNode(actor.x, actor.y) || desk.id;
+        const fromNode = this.nearestNode(actor.x, actor.y, { allowDeskIds: [desk.id], targetNode: target, allowRestroom: target === "restroom_hub" || actor.node === "restroom_hub" }) || desk.id;
         const path = routeToPoint(this.graph, actor, fromNode, target, dest);
         const plan = path ? travelPlan(path, WALK_SPEED, actor.facing) : null;
         actor.plan = plan?.segments?.length ? plan : null;
@@ -1405,7 +1451,9 @@ export class OfficeRenderer {
       this.actors.set(bot.id, actor);
     }
   }
-  nearestNode(x, y) { let nearest = null; let distance = Infinity; for (const [name, node] of Object.entries(this.graph.nodes)) { const next = Math.hypot(node.x - x, node.y - y); if (next < distance) { nearest = name; distance = next; } } return nearest; }
+  nearestNode(x, y, options = {}) {
+    return nearestReachableNode(this.graph, { x, y }, options);
+  }
   loop(now) {
     if (document.hidden) { this.running = false; return; }
     const active = this.bots.some((bot) => Boolean(this.actors.get(bot.id)?.plan) || this.assignment[bot.id]?.zone === "treadmill" || Boolean(bot.needsDecision));
@@ -1426,11 +1474,42 @@ export class OfficeRenderer {
     drawExtra(ctx, layout, colors, theme);
     drawOfficeDecor(ctx, layout, colors, theme);
     const deskY = layout.fixtures?.decision?.deskY ?? (layout.rooms.decision.y + 106);
-    this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }]; const stations = [];
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now, this.bots); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor) return; this.advance(actor, now); const seated = isSeatedAtDesk(actor, desk, now); if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, stations[index], this.bots); drawChairIcon(ctx, desk, bot, index, stations[index], this.bots); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (!desk || !actor || isSeatedAtDesk(actor, desk, now)) return; const assignment = assignmentFallback(this.assignment, bot); drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false); const bubble = bot.needsDecision ? drawBubble(ctx, bot, actor, layout, bot.decisionCount) : null; for (const target of hitTargets(desk, actor, bubble)) this.hitboxes.push({ ...target, bot }); });
-    this.bots.forEach((bot, index) => { const desk = layout.desks[index]; const actor = this.actors.get(bot.id); if (desk && actor && isSeatedAtDesk(actor, desk, now)) for (const target of hitTargets(desk, actor)) this.hitboxes.push({ ...target, bot }); });
+    this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }];
+    const stations = [];
+    const walkers = [];
+    this.bots.forEach((bot, index) => {
+      const desk = layout.desks[index];
+      const actor = this.actors.get(bot.id);
+      if (!desk || !actor) return;
+      this.advance(actor, now);
+      const seated = isSeatedAtDesk(actor, desk, now);
+      const bounds = stationBounds(this.atlas, desk, isBoss(bot, index, this.bots));
+      stations.push({ index, bot, desk, actor, bounds, seated, baseline: bounds.chairBottom });
+      if (!seated) {
+        walkers.push({ index, bot, desk, actor, assignment: assignmentFallback(this.assignment, bot), baseline: actor.y + 20 });
+      }
+    });
+    for (const entry of buildOfficeRenderOrder({ stations, walkers })) {
+      if (entry.kind === "station") {
+        const { bot, index, desk, actor, bounds, seated } = entry;
+        drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now, this.bots);
+        if (seated) drawActor(ctx, this.atlas, bot, index, actor, desk, assignmentFallback(this.assignment, bot), layout, theme, colors, now, true); drawChair(ctx, this.atlas, desk, bot, index, bounds, this.bots); drawChairIcon(ctx, desk, bot, index, bounds, this.bots);
+      } else {
+        const { bot, index, desk, actor, assignment } = entry;
+        drawActor(ctx, this.atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, false);
+      }
+    }
+    for (const station of stations) {
+      if (!station.seated) continue;
+      const { bot, desk } = station;
+      for (const target of hitTargets(desk, { x: desk.x, y: desk.y })) this.hitboxes.push({ ...target, bot });
+    }
+    for (const station of stations) {
+      if (station.seated) continue;
+      const { bot, desk, actor } = station;
+      const bubble = bot.needsDecision ? drawBubble(ctx, bot, actor, layout, bot.decisionCount) : null;
+      for (const target of hitTargets(desk, actor, bubble)) this.hitboxes.push({ ...target, bot });
+    }
   }
 }
 

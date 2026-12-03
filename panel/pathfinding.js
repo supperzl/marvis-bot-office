@@ -5,6 +5,7 @@ export const WALK_FPS = 21;
 export const WALK_VERTICAL_FPS = 12;
 export const MIN_SEGMENT_LENGTH = 3;
 export const MIN_SEGMENT_DURATION_MS = 30;
+export const WALKER_FOOT_BOUNDS = Object.freeze({ halfW: 10, topOffset: 14, bottomOffset: 20 });
 
 function point(x, y) { return { x: Math.round(x), y: Math.round(y) }; }
 function key(pointLike) { return `${Math.round(pointLike.x)},${Math.round(pointLike.y)}`; }
@@ -130,7 +131,8 @@ function addWide(layout, graph) {
     spineEntries.push({ name: "hall_extra", y: graph.nodes.hall_extra.y, priority: 0 });
   }
   for (const desk of layout.desks) {
-    graph.nodes[desk.id] = point(desk.x, desk.y);
+    const entry = desk.seatEntry || desk;
+    graph.nodes[desk.id] = point(entry.x, entry.y);
     graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y);
     graph.nodes[`${desk.id}:side`] = point(desk.side.x, desk.side.y);
     graph.nodes[`${desk.id}:hall`] = point(h.x, desk.side.y);
@@ -141,6 +143,7 @@ function addWide(layout, graph) {
   }
   connectVerticalSpine(graph, spineEntries);
   graph.forbidden = [restroom];
+  graph.deskTableRects = layout.obstacles?.deskTables || (layout.desks || []).map((d) => d.tableRect).filter(Boolean);
   graph.officeObstacles = layout.obstacles?.office || [];
   graph.decisionObstacles = layout.obstacles?.decision || [];
   graph.loungeObstacles = layout.obstacles?.lounge || [];
@@ -184,7 +187,8 @@ function addNarrow(layout, graph) {
     { name: "door_studio_lounge", y: graph.nodes.door_studio_lounge.y, priority: 0 },
   ];
   for (const desk of layout.desks) {
-    graph.nodes[desk.id] = point(desk.x, desk.y);
+    const entry = desk.seatEntry || desk;
+    graph.nodes[desk.id] = point(entry.x, entry.y);
     graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y);
     graph.nodes[`${desk.id}:side`] = point(desk.side.x, desk.side.y);
     graph.nodes[`${desk.id}:aisle`] = point(cx, desk.side.y);
@@ -195,6 +199,7 @@ function addNarrow(layout, graph) {
   }
   connectVerticalSpine(graph, spineEntries);
   graph.forbidden = [restroom];
+  graph.deskTableRects = layout.obstacles?.deskTables || (layout.desks || []).map((d) => d.tableRect).filter(Boolean);
   graph.officeObstacles = layout.obstacles?.office || [];
   graph.decisionObstacles = layout.obstacles?.decision || [];
   graph.loungeObstacles = layout.obstacles?.lounge || [];
@@ -209,6 +214,7 @@ export function doorwayGraph(layout) {
     edges: {},
     walls: [],
     forbidden: [],
+    deskTableRects: [],
     officeObstacles: [],
     decisionObstacles: [],
     loungeObstacles: [],
@@ -278,7 +284,16 @@ function cleanOrthogonalPoints(points, preserveKeys) {
   return pts;
 }
 
-export function compactPath(rawPath, { minSegment = MIN_SEGMENT_LENGTH, preserve = null } = {}) {
+function isSubpathSafe(pts, isBlocked) {
+  if (!isBlocked) return true;
+  for (let i = 1; i < pts.length; i += 1) {
+    if (key(pts[i - 1]) === key(pts[i])) continue;
+    if (!orthogonal(pts[i - 1], pts[i]) || isBlocked(pts[i - 1], pts[i])) return false;
+  }
+  return true;
+}
+
+export function compactPath(rawPath, { minSegment = MIN_SEGMENT_LENGTH, preserve = null, isBlocked = null } = {}) {
   if (!Array.isArray(rawPath) || !rawPath.length) return [];
   const preserveKeys = new Set();
   if (preserve) for (const pt of preserve) if (pt) preserveKeys.add(key(pt));
@@ -305,10 +320,12 @@ export function compactPath(rawPath, { minSegment = MIN_SEGMENT_LENGTH, preserve
       ) {
         const candidatePrev = horiz ? { x: b.x, y: pts[i - 1].y } : { x: pts[i - 1].x, y: b.y };
         if (segLength(pts[i - 2], candidatePrev) >= minSegment) {
-          pts[i - 1] = candidatePrev;
-          pts[i] = { ...b };
-          fixed = true;
-          break;
+          const trial = pts.map((p, idx) => (idx === i - 1 ? candidatePrev : idx === i ? { ...b } : p));
+          if (isSubpathSafe(trial, isBlocked)) {
+            pts = trial;
+            fixed = true;
+            break;
+          }
         }
       }
 
@@ -320,25 +337,33 @@ export function compactPath(rawPath, { minSegment = MIN_SEGMENT_LENGTH, preserve
       ) {
         const candidateNext = horiz ? { x: a.x, y: pts[i + 2].y } : { x: pts[i + 2].x, y: a.y };
         if (segLength(candidateNext, pts[i + 3]) >= minSegment) {
-          pts[i + 1] = { ...a };
-          pts[i + 2] = candidateNext;
-          fixed = true;
-          break;
+          const trial = pts.map((p, idx) => (idx === i + 1 ? { ...a } : idx === i + 2 ? candidateNext : p));
+          if (isSubpathSafe(trial, isBlocked)) {
+            pts = trial;
+            fixed = true;
+            break;
+          }
         }
       }
 
       // Option C: 3-point L or leading micro-offset against a preserved doorway waypoint.
       if (i === 0 && pts.length >= 3 && segLength(b, pts[2]) >= minSegment && !preserveKeys.has(key(a))) {
-        pts = pts.slice(1);
-        fixed = true;
-        break;
+        const trial = pts.slice(1);
+        if (isSubpathSafe(trial, isBlocked)) {
+          pts = trial;
+          fixed = true;
+          break;
+        }
       }
       if (pts.length === 3) {
         if (i === 1 && segLength(pts[0], a) >= minSegment && !preserveKeys.has(key(a))) {
           const snappedStart = horiz ? { x: b.x, y: pts[0].y } : { x: pts[0].x, y: b.y };
-          pts = [snappedStart, b];
-          fixed = true;
-          break;
+          const trial = [snappedStart, b];
+          if (segLength(snappedStart, b) >= minSegment && isSubpathSafe(trial, isBlocked)) {
+            pts = trial;
+            fixed = true;
+            break;
+          }
         }
       }
     }
@@ -356,23 +381,186 @@ function doorwayPoints(graph) {
   return out;
 }
 
+function pointInRect(pt, rect) {
+  return Boolean(rect && pt.x > rect.x && pt.x < rect.x + rect.w && pt.y > rect.y && pt.y < rect.y + rect.h);
+}
+
+function expandTableRectForFeet(rect) {
+  return {
+    x: rect.x - WALKER_FOOT_BOUNDS.halfW,
+    y: rect.y - WALKER_FOOT_BOUNDS.bottomOffset,
+    w: rect.w + WALKER_FOOT_BOUNDS.halfW * 2,
+    h: rect.h + WALKER_FOOT_BOUNDS.bottomOffset,
+  };
+}
+
+export function isSegmentBlocked(graph, a, b, { allowRestroom = false, checkFootClearance = true, includeRoomObstacles = true, ignoreDeskIds = null } = {}) {
+  const p0 = point(a.x, a.y);
+  const p1 = point(b.x, b.y);
+  if (key(p0) === key(p1)) return false;
+  if (!orthogonal(p0, p1)) return true;
+  const seg = [p0, p1];
+  if ((graph?.walls || []).some(([wa, wb]) => segmentIntersects(p0, p1, wa, wb))) return true;
+  for (const rect of graph?.deskTableRects || []) {
+    if (ignoreDeskIds?.has(rect.deskId)) continue;
+    if (intersectsRect(seg, rect)) return true;
+    if (checkFootClearance && intersectsRect(seg, expandTableRectForFeet(rect))) return true;
+  }
+  if (!allowRestroom) {
+    for (const forb of graph?.forbidden || []) {
+      if (intersectsRect(seg, forb)) return true;
+    }
+  }
+  if (includeRoomObstacles) {
+    for (const list of [graph?.officeObstacles, graph?.decisionObstacles, graph?.loungeObstacles, graph?.smokingObstacles, graph?.washroomObstacles]) {
+      for (const obs of list || []) {
+        if (intersectsRect(seg, obs)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function connectorCandidates(from, to, preferredFirst = "horizontal") {
+  const a = point(from.x, from.y);
+  const b = point(to.x, to.y);
+  if (key(a) === key(b)) return [[a]];
+  if (orthogonal(a, b)) return [[a, b]];
+  const horizFirst = [a, point(b.x, a.y), b];
+  const vertFirst = [a, point(a.x, b.y), b];
+  return preferredFirst === "vertical" ? [vertFirst, horizFirst] : [horizFirst, vertFirst];
+}
+
+function candidateBlocked(graph, pts, opts) {
+  for (let i = 1; i < pts.length; i += 1) {
+    if (isSegmentBlocked(graph, pts[i - 1], pts[i], opts)) return true;
+  }
+  return false;
+}
+
+function safeOrthogonalConnect(graph, from, to, { allowRestroom = false, preferredFirst = "horizontal" } = {}) {
+  const candidates = connectorCandidates(from, to, preferredFirst);
+  for (const cand of candidates) {
+    if (!candidateBlocked(graph, cand, { allowRestroom, checkFootClearance: true, includeRoomObstacles: true })) return cand;
+  }
+  for (const cand of candidates) {
+    if (!candidateBlocked(graph, cand, { allowRestroom, checkFootClearance: false, includeRoomObstacles: true })) return cand;
+  }
+  return null;
+}
+
+function isDeskTerminalName(name) {
+  return /^desk:\d+$/.test(name);
+}
+
+function isRestroomNodeName(name) {
+  return name === "restroom_hub" || name === "door_restroom" || name === "door_lounge_restroom";
+}
+
+export function nearestReachableNode(graph, pt, { allowDeskIds = null, targetNode = null, excludeNodes = null, allowRestroom = false } = {}) {
+  if (!graph?.nodes || !pt) return null;
+  const start = point(pt.x, pt.y);
+  const allowedDesks = new Set(allowDeskIds || []);
+  const excluded = excludeNodes instanceof Set ? excludeNodes : new Set(excludeNodes || []);
+  const inForbidden = (graph.forbidden || []).some((rect) => pointInRect(start, rect));
+  const effectiveAllowRestroom = Boolean(allowRestroom || targetNode === "restroom_hub" || inForbidden);
+
+  const searchPass = (blockOpts) => {
+    let best = null;
+    for (const [name, node] of Object.entries(graph.nodes)) {
+      if (excluded.has(name)) continue;
+      if (isDeskTerminalName(name) && !allowedDesks.has(name)) continue;
+      if (!effectiveAllowRestroom && isRestroomNodeName(name)) continue;
+      for (const cand of connectorCandidates(start, node, "horizontal")) {
+        if (candidateBlocked(graph, cand, { ...blockOpts, allowRestroom: effectiveAllowRestroom })) continue;
+        const dist = segLength(start, node);
+        const penalty = isDeskTerminalName(name) ? 1 : 0;
+        const bends = Math.max(0, cand.length - 2);
+        if (
+          !best ||
+          dist < best.dist - 0.5 ||
+          (Math.abs(dist - best.dist) <= 0.5 && (penalty < best.penalty || (penalty === best.penalty && (bends < best.bends || (bends === best.bends && name < best.name)))))
+        ) {
+          best = { name, dist, penalty, bends };
+        }
+      }
+    }
+    return best?.name || null;
+  };
+
+  return (
+    searchPass({ checkFootClearance: true, includeRoomObstacles: true }) ||
+    searchPass({ checkFootClearance: false, includeRoomObstacles: true }) ||
+    searchPass({ checkFootClearance: false, includeRoomObstacles: false })
+  );
+}
+
 export function routeToPoint(graph, fromPoint, fromNode, toNode, toPoint) {
   if (!graph?.nodes?.[fromNode] || !graph?.nodes?.[toNode]) return null;
   const start = point(fromPoint.x, fromPoint.y);
   const end = point(toPoint.x, toPoint.y);
   const preserve = doorwayPoints(graph);
+  const allowRestroom = Boolean(
+    fromNode === "restroom_hub" ||
+    toNode === "restroom_hub" ||
+    (graph.forbidden || []).some((rect) => pointInRect(start, rect) || pointInRect(end, rect)),
+  );
+  const isBlocked = (a, b) => isSegmentBlocked(graph, a, b, { allowRestroom });
+
   if (fromNode === toNode) {
-    const path = [start];
-    appendOrthogonal(path, end, true);
-    return compactPath(path, { minSegment: MIN_SEGMENT_LENGTH, preserve });
+    const direct = safeOrthogonalConnect(graph, start, end, { allowRestroom, preferredFirst: "horizontal" });
+    if (direct) return compactPath(direct, { minSegment: MIN_SEGMENT_LENGTH, preserve, isBlocked });
+    const entry = safeOrthogonalConnect(graph, start, graph.nodes[fromNode], { allowRestroom, preferredFirst: "horizontal" });
+    const exit = safeOrthogonalConnect(graph, graph.nodes[toNode], end, { allowRestroom, preferredFirst: "vertical" });
+    if (entry && exit) {
+      return compactPath([...entry, ...exit.slice(1)], { minSegment: MIN_SEGMENT_LENGTH, preserve, isBlocked });
+    }
+    const altFrom = nearestReachableNode(graph, start, { allowDeskIds: [fromNode], targetNode: toNode, allowRestroom });
+    if (altFrom) {
+      const core = shortestPath(graph, altFrom, toNode);
+      if (core?.length) {
+        const sConn = safeOrthogonalConnect(graph, start, core[0], { allowRestroom, preferredFirst: "horizontal" });
+        const eConn = safeOrthogonalConnect(graph, core.at(-1), end, { allowRestroom, preferredFirst: "vertical" });
+        if (sConn && eConn) {
+          return compactPath([...sConn, ...core.slice(1), ...eConn.slice(1)], { minSegment: MIN_SEGMENT_LENGTH, preserve, isBlocked });
+        }
+      }
+    }
+    const fallback = [start];
+    appendOrthogonal(fallback, end, true);
+    return compactPath(fallback, { minSegment: MIN_SEGMENT_LENGTH, preserve, isBlocked });
   }
-  const core = shortestPath(graph, fromNode, toNode);
+
+  let effectiveFrom = fromNode;
+  let startConn = safeOrthogonalConnect(graph, start, graph.nodes[effectiveFrom], { allowRestroom, preferredFirst: "horizontal" });
+  if (!startConn) {
+    const reachableFrom = nearestReachableNode(graph, start, { allowDeskIds: [fromNode], targetNode: toNode, allowRestroom });
+    if (reachableFrom) {
+      effectiveFrom = reachableFrom;
+      startConn = safeOrthogonalConnect(graph, start, graph.nodes[effectiveFrom], { allowRestroom, preferredFirst: "horizontal" });
+    }
+  }
+
+  let effectiveTo = toNode;
+  let endConn = safeOrthogonalConnect(graph, graph.nodes[effectiveTo], end, { allowRestroom, preferredFirst: "vertical" });
+  if (!endConn) {
+    const reachableTo = nearestReachableNode(graph, end, { allowDeskIds: [toNode], targetNode: toNode, allowRestroom });
+    if (reachableTo) {
+      effectiveTo = reachableTo;
+      endConn = safeOrthogonalConnect(graph, graph.nodes[effectiveTo], end, { allowRestroom, preferredFirst: "vertical" });
+    }
+  }
+
+  const core = shortestPath(graph, effectiveFrom, effectiveTo);
   if (!core?.length) return null;
-  const path = [start];
-  appendOrthogonal(path, core[0], true);
+  const path = [...(startConn || [start])];
   for (let index = 1; index < core.length; index += 1) appendOrthogonal(path, core[index], false);
-  appendOrthogonal(path, end, false);
-  return compactPath(path, { minSegment: MIN_SEGMENT_LENGTH, preserve });
+  if (endConn) {
+    for (let index = 1; index < endConn.length; index += 1) appendOrthogonal(path, endConn[index], false);
+  } else {
+    appendOrthogonal(path, end, false);
+  }
+  return compactPath(path, { minSegment: MIN_SEGMENT_LENGTH, preserve, isBlocked });
 }
 
 export function routeNodes(graph, path) {

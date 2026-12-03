@@ -22,6 +22,51 @@ export const DESK_GRID_CONFIG = Object.freeze({
   maxCellHeight: 250,
 });
 
+// Derived directly from panel/assets/atlas.json prop dimensions and renderer stationBounds scales.
+export const STATION_METRICS = Object.freeze({
+  ordinary: Object.freeze({
+    scale: 0.44,
+    deskW: 268 * 0.44,
+    deskH: 154 * 0.44,
+    chairW: 91 * 0.44,
+    chairH: 135 * 0.44,
+    screenW: 105 * 0.44,
+    screenH: 68 * 0.44,
+    chairTopRatio: 0.48,
+    screenOffsetRatio: 0.25,
+  }),
+  boss: Object.freeze({
+    scale: 0.42,
+    deskW: 268 * 0.42,
+    deskH: 187 * 0.42,
+    chairW: 111 * 0.42,
+    chairH: 137 * 0.42,
+    screenW: 105 * 0.42,
+    screenH: 68 * 0.42,
+    chairTopRatio: 0.56,
+    screenOffsetRatio: 0.04,
+  }),
+});
+
+export function deskStationMetrics(desk, boss = false) {
+  const spec = boss ? STATION_METRICS.boss : STATION_METRICS.ordinary;
+  const top = desk.y - spec.deskH / 2;
+  const deskBottom = desk.y + spec.deskH / 2;
+  const screenTop = top - spec.deskH * spec.screenOffsetRatio;
+  const chairTop = top + spec.deskH * spec.chairTopRatio;
+  const chairBottom = chairTop + spec.chairH;
+  return {
+    scale: spec.scale,
+    left: desk.x - spec.deskW / 2,
+    right: desk.x + spec.deskW / 2,
+    top,
+    deskBottom,
+    screenTop,
+    chairTop,
+    chairBottom,
+  };
+}
+
 function normalizeViewportHeight(viewportHeightOrOptions) {
   if (typeof viewportHeightOrOptions === "number") {
     return Number.isFinite(viewportHeightOrOptions) && viewportHeightOrOptions > 0 ? Math.round(viewportHeightOrOptions) : 0;
@@ -98,8 +143,16 @@ function deskGrid(room, count, columns, { distribute = false, mode = "wide" } = 
     ? Math.min(DESK_GRID_CONFIG.maxCellHeight, Math.max(DESK_GRID_CONFIG.minCellHeight, innerHeight / rows))
     : DESK_GRID_CONFIG.minCellHeight;
   const bandOffset = distribute ? Math.max(0, (innerHeight - rows * cellH) / 2) : 0;
-  const aisleOffset = Math.round(Math.min(82, Math.max(71, 64 + (cellH - 134) / 2)));
+  const ordRel = deskStationMetrics({ x: 0, y: 0 }, false);
+  const bossRel = deskStationMetrics({ x: 0, y: 0 }, true);
+  // Ensure standing foot baseline (seatEntryY + 20) strictly clears both chairBottom and tableBottom,
+  // while leaving at least 3px below seatEntry to approach/depart along the row aisle cleanly above next row's tableTop.
+  const minSeatEntryOffset = Math.ceil(Math.max(46, Math.floor(Math.max(ordRel.chairBottom, bossRel.chairBottom) - 19)));
+  const minAisleOffset = Math.max(71, minSeatEntryOffset + 6);
+  const maxSafeNextRowAisleOffset = Math.floor(cellH - 75);
+  const aisleOffset = Math.round(Math.min(maxSafeNextRowAisleOffset, Math.min(82, Math.max(minAisleOffset, 64 + (cellH - 134) / 2))));
   const safetyHalfW = Math.min(59, Math.max(46, Math.floor((usableW / columns) / 2) - 1));
+  const maxSafeTableHalfW = Math.max(58, Math.floor((usableW / columns) / 2) - 11);
   const centerX = room.x + room.w / 2;
 
   for (let index = 0; index < safeCount; index += 1) {
@@ -108,11 +161,30 @@ function deskGrid(room, count, columns, { distribute = false, mode = "wide" } = 
     const x = room.x + 28 + ((column + .5) * usableW) / columns;
     const y = innerTop + bandOffset + (row + .5) * cellH;
     const aisleY = Math.min(room.y + room.h - 14, Math.round(y + aisleOffset));
+    const seatEntryY = Math.min(aisleY - 4, Math.round(y + minSeatEntryOffset));
+    const seatEntry = { x: Math.round(x), y: seatEntryY };
     const sideX = mode === "wide"
       ? Math.max(room.x + 12, Math.round(x - 54))
       : x < centerX
         ? Math.round(x + Math.min(28, (centerX - x) / 2))
         : Math.round(x - Math.min(28, (x - centerX) / 2));
+    const ordM = deskStationMetrics({ x, y }, false);
+    const bossM = deskStationMetrics({ x, y }, true);
+    const activeM = index === 0 ? bossM : ordM;
+    const tableHalfW = Math.min(Math.ceil(Math.max(58, activeM.right - x)), maxSafeTableHalfW);
+    const tableTop = Math.floor(Math.min(y - 52, ordM.screenTop, bossM.screenTop));
+    const tableBottom = Math.ceil(Math.max(y + 40, ordM.deskBottom, bossM.deskBottom));
+    const tableRect = {
+      kind: "desk_table",
+      deskId: `desk:${index}`,
+      index,
+      row,
+      column,
+      x: Math.round(x - tableHalfW),
+      y: tableTop,
+      w: tableHalfW * 2,
+      h: tableBottom - tableTop,
+    };
     const safetyRect = {
       deskId: `desk:${index}`,
       index,
@@ -132,6 +204,8 @@ function deskGrid(room, count, columns, { distribute = false, mode = "wide" } = 
       x,
       y,
       aisleY,
+      seatEntry,
+      tableRect,
       front: { x: Math.round(x), y: aisleY },
       side: { x: sideX, y: aisleY },
       safetyRect,
@@ -643,6 +717,7 @@ function wideLayout(width, botCount, viewportHeight = 0) {
     fixtures,
     obstacles: {
       office: officeFix.obstacles,
+      deskTables: grid.slots.map((desk) => desk.tableRect),
       decision: decisionFix.obstacles,
       lounge: loungeFix.obstacles,
       smoking: smokingFix.obstacles,
@@ -710,6 +785,7 @@ function narrowLayout(width, botCount, viewportHeight = 0) {
     fixtures,
     obstacles: {
       office: officeFix.obstacles,
+      deskTables: grid.slots.map((desk) => desk.tableRect),
       decision: decisionFix.obstacles,
       lounge: loungeFix.obstacles,
       smoking: smokingFix.obstacles,

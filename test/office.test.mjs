@@ -13,9 +13,11 @@ import {
   BUILDING_SHELL_CONFIG,
   createOfficeLayout,
   DESK_GRID_CONFIG,
+  deskStationMetrics,
   EXTRA_ROOM_MIN_BUILDING_H,
   LEFT_ROOM_MINS,
   roomSlotPoint,
+  STATION_METRICS,
 } from "../panel/layout.js";
 import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import {
@@ -26,8 +28,10 @@ import {
   hitsSolidWall,
   intersectsRect,
   isOrthogonalPath,
+  isSegmentBlocked,
   MIN_SEGMENT_DURATION_MS,
   MIN_SEGMENT_LENGTH,
+  nearestReachableNode,
   positionAt,
   routeNodes,
   routeToPoint,
@@ -39,6 +43,7 @@ import {
   WALK_SPEED_MIN,
   WALK_VERTICAL_FPS,
   walkDirectionFor,
+  WALKER_FOOT_BOUNDS,
 } from "../panel/pathfinding.js";
 import { resolveAgentIcon } from "../panel/agent-icons.js";
 import { contrastRatio, parseCssRgb, readThemeFromCss, rgbFromCss, subscribeThemeChanges, themeFromColors } from "../panel/theme.js";
@@ -47,12 +52,14 @@ import {
   ANIMATION_FPS,
   ARCHITECTURE_RENDER_CONFIG,
   assignBotStations,
+  buildOfficeRenderOrder,
   CHAIR_ICON_FACTORS,
   chairIconPosition,
   DECISION_BOB,
   decisionWaitFacing,
   DEFAULT_SCARVES,
   DESK_SEAT_RENDER,
+  deskWalkTarget,
   destinationFacing,
   hitTargets,
   isActivelyWalking,
@@ -65,6 +72,7 @@ import {
   REQUIRED_PROP_KEYS,
   resolveActorPose,
   scarfFor,
+  stationBounds,
   stepActor,
 } from "../panel/renderer.js";
 import {
@@ -230,27 +238,27 @@ test("decision arrival stands on walk_0 without running in place and routes cont
     const modeDesk = modeLayout.desks[0];
     for (const [zone, node] of [["decision", "decision_hub"], ["coffee", "coffee"], ["sofa", "lounge_hub"], ["smoking", "smoking_hub"]]) {
       const slot = roomSlotPoint(modeLayout, zone, 0);
-      const toSlot = routeToPoint(modeGraph, modeDesk, modeDesk.id, node, slot);
+      const toSlot = routeToPoint(modeGraph, modeDesk.seatEntry, modeDesk.id, node, slot);
       assert.ok(toSlot, `${mode} desk -> ${zone} slot missing`);
       assert.ok(isOrthogonalPath(toSlot), `${mode} desk -> ${zone} slot not orthogonal`);
       assert.equal(hitsSolidWall(modeGraph, toSlot), false, `${mode} desk -> ${zone} slot hits solid wall`);
       assert.equal(intersectsRect(toSlot, modeLayout.rooms.restroom), false, `${mode} desk -> ${zone} slot crosses restroom`);
       assert.deepEqual(toSlot.at(-1), { x: Math.round(slot.x), y: Math.round(slot.y) });
 
-      const backDesk = routeToPoint(modeGraph, slot, node, modeDesk.id, modeDesk);
+      const backDesk = routeToPoint(modeGraph, slot, node, modeDesk.id, modeDesk.seatEntry);
       assert.ok(backDesk, `${mode} ${zone} slot -> desk missing`);
       assert.ok(isOrthogonalPath(backDesk), `${mode} ${zone} slot -> desk not orthogonal`);
       assert.equal(hitsSolidWall(modeGraph, backDesk), false, `${mode} ${zone} slot -> desk hits solid wall`);
-      assert.deepEqual(backDesk.at(-1), { x: Math.round(modeDesk.x), y: Math.round(modeDesk.y) });
+      assert.deepEqual(backDesk.at(-1), { x: modeDesk.seatEntry.x, y: modeDesk.seatEntry.y });
     }
   }
 
   const slot = roomSlotPoint(layout, "decision", 0);
-  const path = routeToPoint(graph, desk, desk.id, "decision_hub", slot);
+  const path = routeToPoint(graph, desk.seatEntry, desk.id, "decision_hub", slot);
   const plan = travelPlan(path, WALK_SPEED);
   const actor = {
-    x: Math.round(desk.x),
-    y: Math.round(desk.y),
+    x: desk.seatEntry.x,
+    y: desk.seatEntry.y,
     facing: 1,
     target: "decision_hub",
     zone: "decision",
@@ -342,7 +350,7 @@ test("wide 6-bot desk grid fills useful office height evenly and graph desk node
     assert.ok(span / innerH >= 0.6, `span ${span} too small for inner height ${innerH}`);
 
     for (const desk of layout.desks) {
-      assert.deepEqual(graph.nodes[desk.id], { x: Math.round(desk.x), y: Math.round(desk.y) });
+      assert.deepEqual(graph.nodes[desk.id], desk.seatEntry);
       assert.deepEqual(graph.nodes[`${desk.id}:front`], { x: Math.round(desk.front.x), y: Math.round(desk.front.y) });
       assert.deepEqual(graph.nodes[`${desk.id}:side`], { x: Math.round(desk.side.x), y: Math.round(desk.side.y) });
     }
@@ -351,7 +359,7 @@ test("wide 6-bot desk grid fills useful office height evenly and graph desk node
   const narrow = createOfficeLayout(480, 6);
   const narrowGraph = doorwayGraph(narrow);
   for (const desk of narrow.desks) {
-    assert.deepEqual(narrowGraph.nodes[desk.id], { x: Math.round(desk.x), y: Math.round(desk.y) });
+    assert.deepEqual(narrowGraph.nodes[desk.id], desk.seatEntry);
   }
 
   const crowded = createOfficeLayout(1040, 16);
@@ -613,7 +621,7 @@ test("wide hallway spine routes top-row desks straight up to decision without de
       assert.ok(names.includes("hall_top"));
       assert.ok(!names.includes("hall_mid"));
 
-      const toSlot = routeToPoint(graph, layout.desks[Number(deskId.split(":")[1])], deskId, "decision_hub", roomSlotPoint(layout, "decision", 0));
+      const toSlot = routeToPoint(graph, layout.desks[Number(deskId.split(":")[1])].seatEntry, deskId, "decision_hub", roomSlotPoint(layout, "decision", 0));
       assert.ok(toSlot.every((step) => step.y < graph.nodes.hall_mid.y));
       assert.equal(hitsSolidWall(graph, toSlot), false);
     }
@@ -988,7 +996,7 @@ test("wide and narrow viewportHeight filling aligns column bottoms, activates ex
     const graph = doorwayGraph(layout);
     assert.ok(graph.nodes.door_extra && graph.nodes.extra_hub);
     const slot = roomSlotPoint(layout, "extra", 0);
-    const route = routeToPoint(graph, layout.desks[0], layout.desks[0].id, "extra_hub", slot);
+    const route = routeToPoint(graph, layout.desks[0].seatEntry, layout.desks[0].id, "extra_hub", slot);
     assert.ok(route && isOrthogonalPath(route));
     assert.equal(hitsSolidWall(graph, route), false);
     assert.equal(intersectsRect(route, layout.rooms.restroom), false);
@@ -1020,7 +1028,7 @@ test("tall wide office distributes desk rows uniformly within spacing limits whi
     for (const desk of layout.desks) {
       assert.ok(desk.y >= layout.rooms.office.y + DESK_GRID_CONFIG.topPadding);
       assert.ok(desk.y <= layout.rooms.office.y + layout.rooms.office.h - DESK_GRID_CONFIG.bottomPadding);
-      assert.deepEqual(graph.nodes[desk.id], { x: Math.round(desk.x), y: Math.round(desk.y) });
+      assert.deepEqual(graph.nodes[desk.id], desk.seatEntry);
       assert.deepEqual(graph.nodes[`${desk.id}:hall`], { x: Math.round(layout.hall.x), y: Math.round(desk.side.y) });
     }
   }
@@ -1051,8 +1059,8 @@ test("decision, smoking, and washroom slots stay inside safe geometry and routes
     assert.ok(Math.hypot(s0.x - s1.x, s0.y - s1.y) >= 24);
     assert.ok(inside(layout.rooms.smoking, s0, 14) && inside(layout.rooms.smoking, s1, 14));
     for (const slot of [s0, s1]) {
-      const toSlot = routeToPoint(graph, layout.desks[0], layout.desks[0].id, "smoking_hub", slot);
-      const fromSlot = routeToPoint(graph, slot, "smoking_hub", layout.desks[0].id, layout.desks[0]);
+      const toSlot = routeToPoint(graph, layout.desks[0].seatEntry, layout.desks[0].id, "smoking_hub", slot);
+      const fromSlot = routeToPoint(graph, slot, "smoking_hub", layout.desks[0].id, layout.desks[0].seatEntry);
       for (const path of [toSlot, fromSlot]) {
         assert.ok(path && isOrthogonalPath(path));
         assert.equal(hitsSolidWall(graph, path), false, `${width}px smoking route hits wall`);
@@ -1071,8 +1079,8 @@ test("decision, smoking, and washroom slots stay inside safe geometry and routes
     assert.ok(graph.washroomObstacles.some((obs) => obs.kind === "cubicle_partition"));
 
     for (const desk of layout.desks) {
-      const toWash = routeToPoint(graph, desk, desk.id, "restroom_hub", washSlot);
-      const backDesk = routeToPoint(graph, washSlot, "restroom_hub", desk.id, desk);
+      const toWash = routeToPoint(graph, desk.seatEntry, desk.id, "restroom_hub", washSlot);
+      const backDesk = routeToPoint(graph, washSlot, "restroom_hub", desk.id, desk.seatEntry);
       for (const path of [toWash, backDesk]) {
         assert.ok(path && isOrthogonalPath(path));
         assert.equal(hitsSolidWall(graph, path), false, `${width}px ${desk.id} washroom route hits wall or partition`);
@@ -1154,8 +1162,8 @@ test("every desk routes to all rooms without hitting walls, other workstations, 
       for (const [zone, hub, slotIndex] of activeDests) {
         const slot = roomSlotPoint(layout, zone, slotIndex);
         for (const [fromPt, fromNode, toNode, toPt, label] of [
-          [desk, desk.id, hub, slot, `${width}px ${desk.id} -> ${zone}:${slotIndex}`],
-          [slot, hub, desk.id, desk, `${width}px ${zone}:${slotIndex} -> ${desk.id}`],
+          [desk.seatEntry, desk.id, hub, slot, `${width}px ${desk.id} -> ${zone}:${slotIndex}`],
+          [slot, hub, desk.id, desk.seatEntry, `${width}px ${zone}:${slotIndex} -> ${desk.id}`],
         ]) {
           const path = routeToPoint(graph, fromPt, fromNode, toNode, toPt);
           assert.ok(path && path.length >= 2, `${label} missing`);
@@ -1324,7 +1332,7 @@ test("route-wide easeInOutQuad traverses multi-corner collision-free office rout
     const graph = doorwayGraph(layout);
     const desk = layout.desks[deskIndex];
     const slot = roomSlotPoint(layout, zone, 0);
-    const route = routeToPoint(graph, desk, desk.id, hub, slot);
+    const route = routeToPoint(graph, desk.seatEntry, desk.id, hub, slot);
     const plan = travelPlan(route, WALK_SPEED, 1);
     assert.ok(plan.segments.length >= 3, `expected multi-corner route for ${width}px ${desk.id}->${zone}`);
 
@@ -1351,9 +1359,11 @@ test("route-wide easeInOutQuad traverses multi-corner collision-free office rout
     for (let i = 0; i < plan.segments.length - 1; i += 1) {
       const cornerTime = plan.segments[i].endTime;
       const before = positionAt(plan, cornerTime - 16);
+      const atCorner = positionAt(plan, cornerTime);
       const after = positionAt(plan, cornerTime + 16);
-      const cornerDisplacement = Math.hypot(after.x - before.x, after.y - before.y);
-      assert.ok(cornerDisplacement > 0.8, `corner ${i} stalled (${cornerDisplacement}px over 32ms)`);
+      const intoCorner = Math.hypot(atCorner.x - before.x, atCorner.y - before.y);
+      const outOfCorner = Math.hypot(after.x - atCorner.x, after.y - atCorner.y);
+      assert.ok(intoCorner > 0.25 && outOfCorner > 0.25, `corner ${i} stalled (${intoCorner}, ${outOfCorner})`);
     }
 
     const startSpeed = stepSpeeds[0];
@@ -1461,4 +1471,224 @@ test("four-direction resolver completes one 1s cycle at 12 FPS vertically and 21
   assert.equal(decPose.state, "walk");
   assert.equal(decPose.frame, 0);
   assert.equal(decPose.facing, -1);
+});
+
+test("every desk exposes seatEntry ground target and conservative tableRect while seated rendering stays centered at desk", () => {
+  const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
+  const atlas = { meta: atlasData };
+  const pointIn = (pt, rect) => pt.x >= rect.x && pt.x <= rect.x + rect.w && pt.y >= rect.y && pt.y <= rect.y + rect.h;
+
+  for (const [width, bots, vh] of [[1040, 6, 903], [1040, 16, 0], [480, 6, 0]]) {
+    const layout = createOfficeLayout(width, bots, vh);
+    const graph = doorwayGraph(layout);
+    assert.equal(layout.obstacles.deskTables.length, layout.desks.length);
+    assert.equal(graph.deskTableRects.length, layout.desks.length);
+    assert.ok(STATION_METRICS.ordinary.scale === 0.44 && STATION_METRICS.boss.scale === 0.42);
+
+    for (const desk of layout.desks) {
+      assert.ok(desk.seatEntry && desk.tableRect);
+      assert.deepEqual(graph.nodes[desk.id], desk.seatEntry);
+      assert.deepEqual(deskWalkTarget(desk), desk.seatEntry);
+      assert.equal(desk.seatEntry.x, Math.round(desk.x));
+      assert.ok(desk.seatEntry.y < desk.aisleY);
+      assert.ok(desk.aisleY - desk.seatEntry.y >= MIN_SEGMENT_LENGTH, `${width}px ${desk.id} seatEntry->front too short`);
+      assert.equal(pointIn(desk.seatEntry, desk.tableRect), false, `${width}px ${desk.id} seatEntry inside tableRect`);
+
+      // seatEntry + 20 foot baseline strictly exceeds BOTH ordinary and boss chair/table bottoms.
+      const ordBounds = stationBounds(atlas, desk, false);
+      const bossBounds = stationBounds(atlas, desk, true);
+      const ordMetrics = deskStationMetrics(desk, false);
+      const bossMetrics = deskStationMetrics(desk, true);
+      assert.ok(Math.abs(ordBounds.chairBottom - ordMetrics.chairBottom) < 1e-6);
+      assert.ok(Math.abs(bossBounds.chairBottom - bossMetrics.chairBottom) < 1e-6);
+
+      const feetY = desk.seatEntry.y + WALKER_FOOT_BOUNDS.bottomOffset;
+      assert.ok(feetY > ordBounds.chairBottom && feetY > ordBounds.deskBottom, `${desk.id} ordinary clearance violated`);
+      assert.ok(feetY > bossBounds.chairBottom && feetY > bossBounds.deskBottom, `${desk.id} boss clearance violated`);
+
+      // Conservative tableRect covers minimum [desk.x - 58, desk.x + 58] x [desk.y - 52, desk.y + 40].
+      assert.ok(desk.tableRect.x <= Math.round(desk.x) - 58);
+      assert.ok(desk.tableRect.x + desk.tableRect.w >= Math.round(desk.x) + 58);
+      assert.ok(desk.tableRect.y <= desk.y - 52);
+      assert.ok(desk.tableRect.y + desk.tableRect.h >= desk.y + 40);
+
+      // Seated hitTargets & draw anchor remain on desk coordinates rather than ground seatEntry.
+      const seatedHits = hitTargets(desk, { x: desk.x, y: desk.y });
+      const seatedDeskHit = seatedHits.find((t) => t.kind === "desk");
+      const seatedActorHit = seatedHits.find((t) => t.kind === "actor");
+      assert.equal(seatedDeskHit.x, desk.x - seatedDeskHit.w / 2);
+      assert.equal(seatedDeskHit.y, desk.y - 35);
+      assert.equal(seatedActorHit.x, desk.x - seatedActorHit.w / 2);
+      assert.equal(seatedActorHit.y, desk.y - 82);
+      assert.notEqual(seatedActorHit.y, desk.seatEntry.y - 82);
+    }
+  }
+});
+
+test("all bidirectional room-to-desk and desk-to-room sampled foot footprints avoid every tableRect, wall, and obstacle", () => {
+  const boxesOverlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  const footBoxAt = (pos) => ({
+    x: pos.x - WALKER_FOOT_BOUNDS.halfW,
+    y: pos.y + WALKER_FOOT_BOUNDS.topOffset,
+    w: WALKER_FOOT_BOUNDS.halfW * 2,
+    h: WALKER_FOOT_BOUNDS.bottomOffset - WALKER_FOOT_BOUNDS.topOffset,
+  });
+
+  const zoneTargets = [
+    ["decision", "decision_hub"],
+    ["coffee", "coffee"],
+    ["smoking", "smoking_hub"],
+    ["sofa", "lounge_hub"],
+    ["treadmill", "treadmill"],
+  ];
+
+  for (const [width, bots, vh] of [[1040, 6, 903], [1040, 16, 0], [480, 6, 0]]) {
+    const layout = createOfficeLayout(width, bots, vh);
+    const graph = doorwayGraph(layout);
+    const allFurniture = [
+      ...graph.officeObstacles,
+      ...graph.decisionObstacles,
+      ...graph.loungeObstacles,
+      ...graph.smokingObstacles,
+      ...graph.washroomObstacles,
+    ];
+
+    for (const desk of layout.desks) {
+      for (const [zone, hub] of zoneTargets) {
+        const slot = roomSlotPoint(layout, zone, desk.index);
+        for (const [fromPt, fromNode, toNode, toPt, dir] of [
+          [desk.seatEntry, desk.id, hub, slot, "out"],
+          [slot, hub, desk.id, desk.seatEntry, "return"],
+        ]) {
+          const path = routeToPoint(graph, fromPt, fromNode, toNode, toPt);
+          assert.ok(path && path.length >= 2, `${width}x${bots} ${desk.id} ${dir} ${zone} missing`);
+          assert.ok(isOrthogonalPath(path), `${width}x${bots} ${desk.id} ${dir} ${zone} non-orthogonal`);
+          assert.equal(hitsSolidWall(graph, path), false, `${width}x${bots} ${desk.id} ${dir} ${zone} hits wall`);
+          assert.equal(intersectsRect(path, layout.rooms.restroom), false, `${width}x${bots} ${desk.id} ${dir} ${zone} enters restroom`);
+          for (let i = 1; i < path.length; i += 1) {
+            const len = Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y);
+            assert.ok(len >= MIN_SEGMENT_LENGTH, `${width}x${bots} ${desk.id} ${dir} ${zone} sub-3px seg (${len}px)`);
+          }
+          for (const obs of allFurniture) {
+            assert.equal(intersectsRect(path, obs), false, `${width}x${bots} ${desk.id} ${dir} ${zone} hits ${obs.kind}`);
+          }
+
+          const plan = travelPlan(path, WALK_SPEED);
+          const samples = 55;
+          for (let s = 0; s <= samples; s += 1) {
+            const pos = positionAt(plan, (plan.duration * s) / samples);
+            const foot = footBoxAt(pos);
+            for (const table of graph.deskTableRects) {
+              assert.equal(
+                boxesOverlap(foot, table),
+                false,
+                `${width}x${bots} ${desk.id} ${dir} ${zone} sample ${s}/${samples} foot ${JSON.stringify(foot)} hit ${table.deskId} ${JSON.stringify(table)}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test("mid-route recall reroutes safely via nearestReachableNode and compactPath preserves obstacle avoidance", () => {
+  for (const [width, bots, vh] of [[1040, 6, 903], [1040, 16, 0], [480, 6, 0]]) {
+    const layout = createOfficeLayout(width, bots, vh);
+    const graph = doorwayGraph(layout);
+    const targetDesk = layout.desks[Math.min(2, layout.desks.length - 1)];
+    const aisleMid = { x: Math.round((layout.desks[0].x + layout.desks[1].x) / 2), y: layout.rowAisles[0].y };
+    const topCorridorY = (graph.nodes.hall_top || graph.nodes.door_dec_studio).y;
+    const midCorridorY = (graph.nodes.hall_mid || graph.nodes.lounge_hub).y;
+    const spineMid = { x: Math.round(layout.hall.x), y: Math.round((topCorridorY + midCorridorY) / 2) };
+    const rightColBottomAisle = {
+      x: Math.round(layout.desks.at(-1).x),
+      y: layout.rowAisles.at(-1).y,
+    };
+
+    for (const [label, midPt] of [
+      ["row0_aisle_mid", aisleMid],
+      ["corridor_spine_mid", spineMid],
+      ["last_row_aisle", rightColBottomAisle],
+      ["other_desk_seatEntry", layout.desks[0].seatEntry],
+    ]) {
+      const nearest = nearestReachableNode(graph, midPt, {
+        allowDeskIds: [targetDesk.id],
+        targetNode: targetDesk.id,
+        allowRestroom: false,
+      });
+      assert.ok(nearest, `${width}x${bots} ${label} returned null node`);
+      assert.ok(!/^desk:\d+$/.test(nearest) || nearest === targetDesk.id, `${label} jumped to wrong desk ${nearest}`);
+
+      const rerouted = routeToPoint(graph, midPt, nearest, targetDesk.id, targetDesk.seatEntry);
+      assert.ok(rerouted && isOrthogonalPath(rerouted), `${width}x${bots} ${label} reroute invalid`);
+      assert.equal(hitsSolidWall(graph, rerouted), false, `${width}x${bots} ${label} hits wall`);
+      assert.deepEqual(rerouted.at(-1), targetDesk.seatEntry);
+
+      for (const table of graph.deskTableRects) {
+        assert.equal(intersectsRect(rerouted, table), false, `${width}x${bots} ${label} cuts through ${table.deskId}`);
+      }
+      for (let i = 1; i < rerouted.length; i += 1) {
+        assert.equal(
+          isSegmentBlocked(graph, rerouted[i - 1], rerouted[i], { allowRestroom: false }),
+          false,
+          `${width}x${bots} ${label} segment ${i} blocked`,
+        );
+      }
+    }
+  }
+
+  // compactPath with isBlocked refuses a merge that would slice into an obstacle.
+  const obstacleRect = { x: 100, y: 100, w: 40, h: 40 };
+  const blocked = (a, b) => intersectsRect([a, b], obstacleRect);
+  const guarded = compactPath(
+    [{ x: 80, y: 120 }, { x: 80, y: 90 }, { x: 82, y: 90 }, { x: 150, y: 90 }, { x: 150, y: 150 }],
+    { minSegment: MIN_SEGMENT_LENGTH, isBlocked: (a, b) => !orthogonal(a, b) || blocked(a, b) },
+  );
+  assert.ok(isOrthogonalPath(guarded));
+  assert.equal(intersectsRect(guarded, obstacleRect), false);
+});
+
+function orthogonal(a, b) {
+  return a.x === b.x || a.y === b.y;
+}
+
+test("2.5D office render order sorts stations and walkers by feet/chair baseline and keeps Needs-you bubbles on top", () => {
+  const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
+  const atlas = { meta: atlasData };
+  const layout = createOfficeLayout(1040, 6, 903);
+  const stations = layout.desks.map((desk, index) => {
+    const bounds = stationBounds(atlas, desk, index === 0);
+    return { index, desk, bounds, baseline: bounds.chairBottom };
+  });
+
+  // Row 0 aisle walker (feetY = aisleY + 20) sits between Row 0 chairBottom and Row 1 chairBottom.
+  const row0AisleWalker = {
+    index: 0,
+    actor: { x: layout.desks[0].x, y: layout.rowAisles[0].y },
+    baseline: layout.rowAisles[0].y + 20,
+  };
+  const orderAisle = buildOfficeRenderOrder({ stations, walkers: [row0AisleWalker] });
+  const row0StationPos = orderAisle.findIndex((e) => e.kind === "station" && e.index === 0);
+  const row1StationPos = orderAisle.findIndex((e) => e.kind === "station" && e.index === 2);
+  const aisleWalkerPos = orderAisle.findIndex((e) => e.kind === "walker");
+  assert.ok(row0StationPos < aisleWalkerPos && aisleWalkerPos < row1StationPos);
+
+  // Row 0 seatEntry walker (feetY = seatEntry.y + 20 > Row 0 chairBottom) draws in front of Row 0 station and before Row 1 station.
+  const row0EntryWalker = {
+    index: 1,
+    actor: { x: layout.desks[0].seatEntry.x, y: layout.desks[0].seatEntry.y },
+    baseline: layout.desks[0].seatEntry.y + 20,
+  };
+  const orderEntry = buildOfficeRenderOrder({ stations, walkers: [row0EntryWalker] });
+  const entryRow0Pos = orderEntry.findIndex((e) => e.kind === "station" && e.index === 0);
+  const entryRow1Pos = orderEntry.findIndex((e) => e.kind === "station" && e.index === 2);
+  const entryWalkerPos = orderEntry.findIndex((e) => e.kind === "walker");
+  assert.ok(entryRow0Pos < entryWalkerPos && entryWalkerPos < entryRow1Pos);
+
+  // Needs-you bubbles are emitted after the depth-sorted station/walker pass as final overlay.
+  const rendererSrc = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
+  const orderIdx = rendererSrc.indexOf("buildOfficeRenderOrder({ stations, walkers })");
+  const bubbleIdx = rendererSrc.indexOf("drawBubble(ctx, bot, actor, layout, bot.decisionCount)");
+  assert.ok(orderIdx > 0 && bubbleIdx > orderIdx, "drawBubble overlay must run after buildOfficeRenderOrder loop");
 });
