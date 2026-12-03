@@ -56,18 +56,22 @@ export class SpriteAtlas {
     ctx.putImageData(pixels, 0, 0); this.tintedSheets.set(key, sheet); return sheet;
   }
   character(ctx, state, x, y, scale, frame = 0, facing = 1) {
-    const anim = this.meta?.anims?.[state] || this.meta?.anims?.standby;
-    const key = `${this.meta?.anims?.[state] ? state : "standby"}_${Math.floor(frame) % (anim?.n || 1)}`;
-    const rect = this.meta?.chars?.[key];
+    const known = Boolean(this.meta?.anims?.[state]);
+    const name = known ? state : "walk";
+    const anim = this.meta?.anims?.[name];
+    const index = known ? Math.floor(frame) % (anim?.n || 1) : 0;
+    const rect = this.meta?.chars?.[`${name}_${index}`];
     ctx.save(); ctx.translate(x, y); ctx.scale(facing, 1);
     if (rect && this.chars.complete) ctx.drawImage(this.chars, rect[0], rect[1], rect[2], rect[3], -rect[2] * scale / 2, -rect[3] * scale, rect[2] * scale, rect[3] * scale);
     else { ctx.fillStyle = "#f4c9a5"; ctx.beginPath(); ctx.arc(0, -20 * scale, 11 * scale, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = "#22252d"; ctx.fillRect(-11 * scale, -12 * scale, 22 * scale, 24 * scale); }
     ctx.restore();
   }
   tintedCharacter(ctx, scarf, dark, state, x, y, scale, frame = 0, facing = 1) {
-    const anim = this.meta?.anims?.[state] || this.meta?.anims?.standby;
-    const name = this.meta?.anims?.[state] ? state : "standby";
-    const rect = this.meta?.chars?.[`${name}_${Math.floor(frame) % (anim?.n || 1)}`];
+    const known = Boolean(this.meta?.anims?.[state]);
+    const name = known ? state : "walk";
+    const anim = this.meta?.anims?.[name];
+    const index = known ? Math.floor(frame) % (anim?.n || 1) : 0;
+    const rect = this.meta?.chars?.[`${name}_${index}`];
     if (!rect || !this.chars.complete) return this.character(ctx, state, x, y, scale, frame, facing);
     const sheet = this.tintedSheet(scarf, dark); const width = rect[2] * scale; const height = rect[3] * scale;
     ctx.save(); ctx.translate(x, y); ctx.scale(facing, 1); ctx.drawImage(sheet, rect[0], rect[1], rect[2], rect[3], -width / 2, -height, width, height); ctx.restore();

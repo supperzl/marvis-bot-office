@@ -100,6 +100,7 @@ function addWide(layout, graph) {
     lounge_hub: point(lng.spineX, h.mid),
     coffee: point(lng.coffeeNode.x, lng.coffeeNode.y),
     treadmill: point(lng.treadmillSlot.x, lng.treadmillSlot.y),
+    sofa_front: point(lng.spineX, lng.sofaApproachY ?? Math.round(lng.sofa.y + lng.sofa.h + 6)),
     door_smoking: point(lng.spineX, lounge.y + lounge.h),
     smoking_hub: point(lng.spineX, smk.hub.y),
     door_restroom: point(restroom.x + restroom.w, h.bot),
@@ -111,7 +112,8 @@ function addWide(layout, graph) {
   addEdge(graph, "door_lounge", "lounge_hub");
   addEdge(graph, "lounge_hub", "coffee", [point(lng.spineX, lng.coffeeNode.y)]);
   addEdge(graph, "lounge_hub", "treadmill", [point(lng.treadmillSlot.x, h.mid)]);
-  addEdge(graph, "lounge_hub", "door_smoking");
+  addEdge(graph, "lounge_hub", "sofa_front");
+  addEdge(graph, "sofa_front", "door_smoking");
   addEdge(graph, "door_smoking", "smoking_hub");
   addEdge(graph, "hall_bot", "door_restroom");
   addEdge(graph, "door_restroom", "restroom_hub");

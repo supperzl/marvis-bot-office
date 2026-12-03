@@ -71,10 +71,12 @@ import {
   DESK_SEAT_RENDER,
   deskWalkTarget,
   destinationFacing,
+  HALF_BODY_DESK_STATES,
   hitTargets,
   isActivelyWalking,
   isBoss,
   isSeatedAtDesk,
+  NAME_PILL_HEIGHT,
   OCCUPIED_STATION_RENDER_PLAN,
   orderBotsStably,
   RENDER_LOOP_CADENCE,
@@ -84,8 +86,11 @@ import {
   resolveActorPose,
   scarfFor,
   smokingMotionAt,
+  sofaMotionAt,
+  standingNamePillY,
   stationBounds,
   stepActor,
+  washroomMotionAt,
 } from "../panel/renderer.js";
 import {
   applyOptimisticOwnerUpdate,
@@ -419,7 +424,7 @@ test("occupied stations render character before chair and icon", () => {
   assert.match(renderer, /stationBounds\(atlas, desk, isBoss\(bot, index\)\)\.chairTop \+ DESK_SEAT_RENDER\.bottomOffset/);
 });
 
-test("action-frame resolver uses full standing walk_0 for coffee and smoking while keeping seated desk and sofa poses", () => {
+test("action-frame resolver uses full standing poses outside seated desks while keeping seated desk poses", () => {
   const coffeePose = resolveActorPose({ zone: "coffee", seated: false, walking: false, now: 4321 });
   const smokingPose = resolveActorPose({ zone: "smoking", seated: false, walking: false, now: 8765 });
   const deskWorkingPose = resolveActorPose({ bot: { state: "working" }, zone: "desk", seated: true, walking: false, now: 2000 });
@@ -440,8 +445,13 @@ test("action-frame resolver uses full standing walk_0 for coffee and smoking whi
   assert.ok(Math.abs(smokingPose.bobY) <= 1.5);
   assert.equal(deskWorkingPose.state, "working");
   assert.equal(deskIdleSeatedPose.state, "working");
-  assert.equal(sofaPose.state, "standby");
-  assert.equal(washroomPose.state, "standby");
+  assert.equal(sofaPose.state, "walk_down");
+  assert.equal(sofaPose.frame, 0);
+  assert.equal(sofaPose.facing, 1);
+  assert.ok(Math.abs(sofaPose.bobY) <= 1.2);
+  assert.equal(washroomPose.state, "walk");
+  assert.equal(washroomPose.frame, 0);
+  assert.ok(Math.abs(washroomPose.bobY) <= 1.2);
   assert.equal(napPose.state, "sleep");
   assert.equal(decisionPose.state, "walk");
   assert.equal(decisionPose.frame, 0);
@@ -1864,9 +1874,171 @@ test("coffee/smoking microanimations stay restrained at walk_0 with staggered ph
   }
   assert.ok(cupOffsets.size >= 3 && handOffsets.size >= 3 && emberScales.size >= 2);
 
-  // Three-tier render cadence: 60fps active motion -> 80ms coffee/smoking/sofa microanimation -> 125ms static low power.
+  // Three-tier render cadence: 60fps active motion -> 80ms coffee/smoking/sofa/washroom microanimation -> 125ms static low power.
   assert.ok(renderFrameIntervalMs({ bots: [botA], actors: new Map([[botA.id, { plan: { segments: [{}] } }]]), assignment: {} }) < 20);
   assert.equal(renderFrameIntervalMs({ bots: [botA], actors: new Map(), assignment: { [botA.id]: { zone: "coffee" } } }), 80);
   assert.equal(renderFrameIntervalMs({ bots: [botB], actors: new Map(), assignment: { [botB.id]: { zone: "smoking" } } }), 80);
+  assert.equal(renderFrameIntervalMs({ bots: [botA], actors: new Map(), assignment: { [botA.id]: { zone: "sofa" } } }), 80);
+  assert.equal(renderFrameIntervalMs({ bots: [botB], actors: new Map(), assignment: { [botB.id]: { zone: "washroom" } } }), 80);
   assert.equal(renderFrameIntervalMs({ bots: [botA], actors: new Map(), assignment: { [botA.id]: { zone: "desk" } } }), 125);
+});
+
+test("non-seated poses never emit cropped half-body workstation sprites and fallback stays full-body walk_0", () => {
+  assert.deepEqual(HALF_BODY_DESK_STATES, ["working", "standby", "sleep"]);
+  const forbidden = new Set(HALF_BODY_DESK_STATES);
+  const zones = ["decision", "coffee", "smoking", "sofa", "treadmill", "washroom", "nap", "standby", "desk", "extra", "unknown", ""];
+  for (const botState of ["idle", "working"]) {
+    for (const zone of zones) {
+      for (const now of [0, 750, 2000, 4321]) {
+        const pose = resolveActorPose({
+          bot: { id: `b-${zone}`, state: botState, needsDecision: zone === "decision" },
+          actor: { x: 120, y: 240 },
+          index: 1,
+          zone,
+          seated: false,
+          walking: false,
+          now,
+          ownerCenterX: 160,
+          targetCenterX: 100,
+        });
+        assert.equal(forbidden.has(pose.state), false, `non-seated ${zone}/${botState} emitted half-body state ${pose.state}`);
+        assert.ok(["walk", "walk_up", "walk_down", "treadmill"].includes(pose.state), `unexpected pose ${pose.state} for ${zone}`);
+      }
+    }
+  }
+  assert.equal(resolveActorPose({ bot: { state: "idle" }, zone: "desk", seated: true, walking: false, now: 2000 }).state, "working");
+  assert.equal(resolveActorPose({ bot: { state: "idle" }, zone: "nap", seated: true, walking: false, now: 2000 }).state, "sleep");
+
+  const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
+  const prevImage = globalThis.Image;
+  globalThis.Image = class MockImage {
+    constructor() { this.complete = true; this.naturalWidth = 1064; this.naturalHeight = 567; }
+  };
+  try {
+    const atlas = new SpriteAtlas();
+    atlas.meta = atlasData;
+    const drawnRects = [];
+    const mockCtx = {
+      save() {},
+      restore() {},
+      translate() {},
+      scale() {},
+      drawImage(_img, sx, sy, sw, sh) { drawnRects.push([sx, sy, sw, sh]); },
+    };
+    atlas.character(mockCtx, "unrecognized_state", 10, 20, 0.57, 4, 1);
+    assert.deepEqual(drawnRects.at(-1), atlasData.chars.walk_0);
+  } finally {
+    globalThis.Image = prevImage;
+  }
+});
+
+test("sofa and washroom idle microanimations stagger phases smoothly with bounded bobY", () => {
+  const botA = { id: "sofa-a", name: "BotA", state: "idle" };
+  const botB = { id: "sofa-b", name: "BotB", state: "idle" };
+  const sofaBobsA = new Set();
+  const washBobsA = new Set();
+  let differedPhase = false;
+
+  for (let ms = 0; ms <= 4000; ms += 250) {
+    const poseSofaA = resolveActorPose({ bot: botA, index: 0, zone: "sofa", seated: false, walking: false, now: ms });
+    const poseSofaB = resolveActorPose({ bot: botB, index: 1, zone: "sofa", seated: false, walking: false, now: ms });
+    assert.equal(poseSofaA.state, "walk_down");
+    assert.equal(poseSofaA.frame, 0);
+    assert.equal(poseSofaA.facing, 1);
+    assert.ok(Math.abs(poseSofaA.bobY) <= 1.2);
+    assert.ok(Math.abs(poseSofaB.bobY) <= 1.2);
+    if (Math.abs(poseSofaA.bobY - poseSofaB.bobY) > 0.05) differedPhase = true;
+    sofaBobsA.add(Number(poseSofaA.bobY.toFixed(2)));
+
+    const poseWashA = resolveActorPose({ bot: botA, index: 0, zone: "washroom", seated: false, walking: false, now: ms });
+    assert.equal(poseWashA.state, "walk");
+    assert.equal(poseWashA.frame, 0);
+    assert.ok(Math.abs(poseWashA.bobY) <= 1.2);
+    washBobsA.add(Number(poseWashA.bobY.toFixed(2)));
+  }
+
+  assert.ok(sofaBobsA.size >= 4);
+  assert.ok(washBobsA.size >= 4);
+  assert.equal(differedPhase, true);
+  assert.ok(Math.abs(sofaMotionAt(500, 0).bobY) <= 1.2);
+  assert.ok(Math.abs(washroomMotionAt(500, 0).bobY) <= 1.2);
+});
+
+test("sofa slots align full-body feet on sofa seat, clamp pills inside lounge, and route front-only without breaking obstacles", () => {
+  for (const [width, bots, vh] of [[700, 6, 820], [1040, 6, 903]]) {
+    const layout = createOfficeLayout(width, bots, vh);
+    const graph = doorwayGraph(layout);
+    const lounge = layout.rooms.lounge;
+    const sofa = layout.fixtures.lounge.sofa;
+    const [slot0, slot1] = layout.slots.sofa;
+    const allObstacles = [
+      ...graph.officeObstacles,
+      ...graph.decisionObstacles,
+      ...graph.loungeObstacles,
+      ...graph.smokingObstacles,
+      ...graph.washroomObstacles,
+    ];
+
+    assert.ok(sofa, `${width}px wide sofa missing`);
+    assert.equal(slot0.y + 20, sofa.y + sofa.h - 2);
+    assert.equal(slot1.y + 20, sofa.y + sofa.h - 2);
+    assert.ok(slot0.x > sofa.x + 7 && slot1.x < sofa.x + sofa.w - 7);
+    assert.ok(slot1.x - slot0.x >= (width >= 1040 ? 32 : 20), `${width}px sofa slots too close: ${slot1.x - slot0.x}`);
+
+    for (const slot of [slot0, slot1]) {
+      const pillY = standingNamePillY({ actor: slot, zone: "sofa", layout });
+      assert.ok(pillY >= slot.y + 20, `${width}px pill overlaps feet`);
+      assert.ok(pillY >= sofa.y + sofa.h, `${width}px pill overlaps sofa cushion`);
+      assert.ok(pillY + NAME_PILL_HEIGHT <= lounge.y + lounge.h, `${width}px pill escapes lounge bottom`);
+    }
+
+    // Unrelated traversal across the sofa body and vertical cut through the backrest stay blocked.
+    const seatCenterY = sofa.y + 20;
+    assert.equal(
+      isSegmentBlocked(graph, { x: sofa.x - 10, y: seatCenterY }, { x: sofa.x + sofa.w + 10, y: seatCenterY }),
+      true,
+      `${width}px horizontal traversal across sofa must be blocked`,
+    );
+    assert.equal(
+      isSegmentBlocked(graph, { x: slot0.x, y: sofa.y - 12 }, { x: slot0.x, y: seatCenterY }),
+      true,
+      `${width}px top-down traversal through sofa backrest must be blocked`,
+    );
+
+    // Legal routes into/out of sofa slots from desk, coffee, and smoking stay orthogonal and obstacle-free.
+    for (const slot of [slot0, slot1]) {
+      for (const [fromPt, fromNode, label] of [
+        [layout.desks[0].seatEntry, layout.desks[0].id, "desk->sofa"],
+        [layout.slots.coffee[0], "coffee", "coffee->sofa"],
+        [layout.slots.smoking[0], "smoking_hub", "smoking->sofa"],
+      ]) {
+        const toSofa = routeToPoint(graph, fromPt, fromNode, "lounge_hub", slot);
+        assert.ok(toSofa && toSofa.length >= 2, `${width}px ${label} missing`);
+        assert.ok(isOrthogonalPath(toSofa), `${width}px ${label} non-orthogonal`);
+        assert.equal(hitsSolidWall(graph, toSofa), false, `${width}px ${label} hits wall`);
+        for (const obs of allObstacles) assert.equal(intersectsRect(toSofa, obs), false, `${width}px ${label} hits ${obs.kind}`);
+        const backPath = routeToPoint(graph, slot, "lounge_hub", fromNode, fromPt);
+        assert.ok(backPath && backPath.length >= 2, `${width}px sofa return ${label} missing`);
+        assert.ok(isOrthogonalPath(backPath), `${width}px sofa return ${label} non-orthogonal`);
+        assert.equal(hitsSolidWall(graph, backPath), false, `${width}px sofa return ${label} hits wall`);
+        for (const obs of allObstacles) assert.equal(intersectsRect(backPath, obs), false, `${width}px sofa return ${label} hits ${obs.kind}`);
+      }
+    }
+  }
+
+  for (const [width, bots, vh] of [[360, 6, 0], [480, 6, 900]]) {
+    const layout = createOfficeLayout(width, bots, vh);
+    const graph = doorwayGraph(layout);
+    const lounge = layout.rooms.lounge;
+    const slot = layout.slots.sofa[0];
+    assert.equal(layout.fixtures.lounge.sofa, null);
+    const pose = resolveActorPose({ bot: { id: "narrow-bot" }, actor: slot, zone: "sofa", seated: false, walking: false, now: 1200, slot });
+    assert.equal(pose.state, "walk_down");
+    assert.equal(pose.frame, 0);
+    const pillY = standingNamePillY({ actor: slot, zone: "sofa", layout });
+    assert.ok(pillY >= slot.y + 20);
+    assert.ok(pillY + NAME_PILL_HEIGHT <= lounge.y + lounge.h);
+    const path = routeToPoint(graph, layout.desks[0].seatEntry, layout.desks[0].id, "lounge_hub", slot);
+    assert.ok(path && isOrthogonalPath(path) && !hitsSolidWall(graph, path));
+  }
 });

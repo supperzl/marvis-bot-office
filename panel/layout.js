@@ -412,6 +412,7 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
       sofaLaneY,
       barCenterX,
       sofaCenterX,
+      sofaApproachY: null,
       coffeeNode,
       coffeeSlots,
       sofaSlots,
@@ -447,26 +448,32 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
   const barCenterX = Math.round(bar.x + bar.w / 2);
   const sofaCenterX = Math.round(sofa.x + sofa.w / 2);
   const coffeeLaneY = Math.round(bar.y + bar.h + 24);
-  const sofaLaneY = Math.round(sofa.y - 12);
+  const sofaLaneY = Math.round(sofa.y + 20);
+  const sofaApproachY = Math.round(sofa.y + sofa.h + 6);
   const coffeeNode = { x: Math.round(bar.x + bar.w * .52), y: coffeeLaneY };
   const coffeeSlots = [
     { x: Math.round(bar.x + bar.w * .28), y: coffeeLaneY, facing: -1 },
     { x: Math.round(bar.x + bar.w * .74), y: coffeeLaneY, facing: 1 },
   ];
   const sofaSlots = [
-    { x: Math.round(sofa.x + sofa.w * .28), y: sofaLaneY, facing: -1 },
-    { x: Math.round(sofa.x + sofa.w * .75), y: sofaLaneY, facing: 1 },
+    { x: Math.round(sofa.x + sofa.w * .24), y: sofaLaneY, facing: -1 },
+    { x: Math.round(sofa.x + sofa.w * .76), y: sofaLaneY, facing: 1 },
   ];
   const treadmillSlot = {
     x: Math.round(treadmill.x + treadmill.w * .48),
     y: Math.round(treadmill.y + treadmill.h * .48),
     facing: 1,
   };
+  const sofaObstacles = [
+    { kind: "sofa", x: sofa.x, y: sofa.y, w: sofa.w, h: 18 },
+    { kind: "sofa_arm_left", x: sofa.x, y: sofa.y, w: 7, h: sofa.h },
+    { kind: "sofa_arm_right", x: sofa.x + sofa.w - 7, y: sofa.y, w: 7, h: sofa.h },
+  ];
   const obstacles = [
     { kind: "water_bar", x: bar.x, y: bar.y, w: bar.w, h: bar.h + 16 },
     appliances,
     rack,
-    sofa,
+    ...sofaObstacles,
     { kind: "coffee_table", x: coffeeTable.x - coffeeTable.r, y: coffeeTable.y - coffeeTable.r, w: coffeeTable.r * 2, h: coffeeTable.r * 2 },
     { kind: "lounge_plant", x: plant.x - 8, y: plant.y - 9, w: 16, h: 18 },
   ];
@@ -488,6 +495,7 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
     sofaLaneY,
     barCenterX,
     sofaCenterX,
+    sofaApproachY,
     coffeeNode,
     coffeeSlots,
     sofaSlots,

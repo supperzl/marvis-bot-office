@@ -24,6 +24,8 @@ export const REQUIRED_PROP_KEYS = Object.freeze([...new Set(Object.values(RENDER
 export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
 export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
 export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, walk_up: WALK_VERTICAL_FPS, walk_down: WALK_VERTICAL_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
+export const HALF_BODY_DESK_STATES = Object.freeze(["working", "standby", "sleep"]);
+export const NAME_PILL_HEIGHT = 18;
 export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, microMs: 80, idleMs: 125 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
 export const PRIMARY_BOT_NAME = "个人助理";
@@ -1178,7 +1180,31 @@ function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now, bots)
 function drawChair(ctx, atlas, desk, bot, index, bounds, bots) { const boss = isBoss(bot, index, bots); const key = boss ? "chair_boss" : "chair"; drawProp(ctx, atlas, key, desk.x - bounds.chairSize.w / 2, bounds.chairTop, bounds.scale); }
 function drawChairIcon(ctx, desk, bot, index, bounds, bots) { const boss = isBoss(bot, index, bots); const { y, size } = chairIconPosition(bounds, boss); agentIcons.draw(ctx, bot.engine, desk.x, y, size, { color: boss ? "#f8fafc" : "#334155", surface: "transparent" }); }
 
-function drawNamePill(ctx, bot, actor, desk, standing, colors) { ctx.save(); ctx.font = "650 10px system-ui"; const width = ctx.measureText(bot.name).width + 16; const y = standing ? actor.y + 25 : desk.y + 65; rr(ctx, actor.x - width / 2, y, width, 18, 9); ctx.fillStyle = colors.card; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); text(ctx, bot.name, actor.x, y + 12.5, colors.fg, "center"); ctx.restore(); }
+export function standingNamePillY({ actor = {}, zone = "", layout = null } = {}) {
+  const baseY = Math.round(Number(actor?.y || 0) + 25);
+  if (zone !== "sofa" || !layout?.rooms?.lounge) return baseY;
+  const room = layout.rooms.lounge;
+  const sofa = layout.fixtures?.lounge?.sofa;
+  const minY = sofa ? Math.round(Math.max(baseY, sofa.y + sofa.h)) : baseY;
+  const maxY = Math.round(room.y + room.h - NAME_PILL_HEIGHT - 2);
+  return Math.min(minY, maxY);
+}
+
+function drawNamePill(ctx, bot, actor, desk, standing, colors, zone = "", layout = null) {
+  ctx.save();
+  ctx.font = "650 10px system-ui";
+  const width = ctx.measureText(bot.name).width + 16;
+  const y = standing ? standingNamePillY({ actor, zone, layout }) : desk.y + 65;
+  const room = standing && zone === "sofa" ? layout?.rooms?.lounge : null;
+  const x = room ? clamp(actor.x - width / 2, room.x + 4, room.x + room.w - width - 4) : actor.x - width / 2;
+  rr(ctx, x, y, width, NAME_PILL_HEIGHT, 9);
+  ctx.fillStyle = colors.card;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.stroke();
+  text(ctx, bot.name, x + width / 2, y + 12.5, colors.fg, "center");
+  ctx.restore();
+}
 
 function drawBubble(ctx, bot, actor, layout, count) { const value = count > 3 ? `Needs you +${count - 1}` : `Needs you · #${bot.needsYouItems?.[0]?.number || "?"}`; ctx.save(); ctx.font = "700 10px system-ui"; const width = Math.min(134, ctx.measureText(value).width + 16); const room = layout.rooms.decision; const x = clamp(actor.x - width / 2, room.x + 12, room.x + room.w - width - 12); const y = clamp(actor.y - 92, room.y + 47, room.y + room.h - 55); rr(ctx, x, y, width, 24, 9); ctx.fillStyle = "#dc2626"; ctx.fill(); text(ctx, value, x + width / 2, y + 16, "#fff", "center"); ctx.restore(); return { x, y, w: width, h: 24 }; }
 
@@ -1199,6 +1225,7 @@ export function decisionWaitFacing(actorX, ownerCenterX) {
 
 export function destinationFacing({ zone = "desk", actor = {}, slot = null, targetCenterX = null, ownerCenterX = null } = {}) {
   if (zone === "decision") return decisionWaitFacing(actor?.x ?? slot?.x, ownerCenterX);
+  if (zone === "washroom") return slot?.facing === -1 ? -1 : 1;
   if (zone === "coffee" || zone === "sofa" || zone === "smoking") {
     if (slot?.facing === 1 || slot?.facing === -1) return slot.facing;
     if (Number.isFinite(actor?.x) && Number.isFinite(targetCenterX)) return actor.x < targetCenterX - 4 ? -1 : 1;
@@ -1213,7 +1240,7 @@ export function renderFrameIntervalMs({ bots = [], actors = new Map(), assignmen
   if (hasActiveMotion) return (1000 / RENDER_LOOP_CADENCE.activeFps) * 0.9;
   const hasMicro = (bots || []).some((bot) => {
     const zone = assignment?.[bot.id]?.zone;
-    return zone === "coffee" || zone === "smoking" || zone === "sofa";
+    return zone === "coffee" || zone === "smoking" || zone === "sofa" || zone === "washroom";
   });
   return hasMicro ? RENDER_LOOP_CADENCE.microMs : RENDER_LOOP_CADENCE.idleMs;
 }
@@ -1278,6 +1305,18 @@ export function smokingMotionAt(now = 0, phase = 0) {
   return { bobY, handRaise, handOffsetX, handOffsetY, inhaleGlow, emberScale, emberAlpha, wisps };
 }
 
+export function sofaMotionAt(now = 0, phase = 0) {
+  const t = Math.max(0, Number(now) || 0) / 1000;
+  const ph = Number(phase) || 0;
+  return { bobY: Math.sin((t * Math.PI * 2) / 3.2 + ph) * 0.7 };
+}
+
+export function washroomMotionAt(now = 0, phase = 0) {
+  const t = Math.max(0, Number(now) || 0) / 1000;
+  const ph = Number(phase) || 0;
+  return { bobY: Math.sin((t * Math.PI * 2) / 3.0 + ph) * 0.65 };
+}
+
 export function resolveActorPose({
   bot = {},
   actor = {},
@@ -1316,7 +1355,13 @@ export function resolveActorPose({
       : (actor?.plan?.verticalFps || ANIMATION_FPS[motion.state] || WALK_VERTICAL_FPS);
     return { state: motion.state, frame: (elapsedMs / 1000) * walkFps, bobY: 0, facing: motion.facing };
   }
-  if (!seated && (bot.needsDecision || zone === "decision")) {
+  if (seated) {
+    if (zone === "nap") {
+      return { state: "sleep", frame: (timeMs / 1000) * ANIMATION_FPS.sleep, bobY: 0, facing: 1 };
+    }
+    return { state: "working", frame: (timeMs / 1000) * ANIMATION_FPS.working, bobY: 0, facing: 1 };
+  }
+  if (bot.needsDecision || zone === "decision") {
     return {
       state: "walk",
       frame: 0,
@@ -1324,7 +1369,7 @@ export function resolveActorPose({
       facing: destinationFacing({ zone: "decision", actor, slot, ownerCenterX }),
     };
   }
-  if (!seated && zone === "coffee") {
+  if (zone === "coffee") {
     const motion = coffeeMotionAt(timeMs, actorPhaseFor(bot, index));
     return {
       state: "walk",
@@ -1334,7 +1379,7 @@ export function resolveActorPose({
       motion,
     };
   }
-  if (!seated && zone === "smoking") {
+  if (zone === "smoking") {
     const motion = smokingMotionAt(timeMs, actorPhaseFor(bot, index));
     return {
       state: "walk",
@@ -1344,24 +1389,30 @@ export function resolveActorPose({
       motion,
     };
   }
-  if (!seated && zone === "sofa") {
+  if (zone === "sofa") {
+    const motion = sofaMotionAt(timeMs, actorPhaseFor(bot, index));
     return {
-      state: "standby",
-      frame: (timeMs / 1000) * ANIMATION_FPS.standby,
-      bobY: 0,
-      facing: destinationFacing({ zone: "sofa", actor, slot, targetCenterX }),
+      state: "walk_down",
+      frame: 0,
+      bobY: motion.bobY,
+      facing: 1,
+      motion,
     };
   }
-  if (!seated && zone === "treadmill") {
+  if (zone === "treadmill") {
     return { state: "treadmill", frame: (timeMs / 1000) * ANIMATION_FPS.treadmill, bobY: 0, facing: 1 };
   }
-  if (zone === "nap") {
-    return { state: "sleep", frame: (timeMs / 1000) * ANIMATION_FPS.sleep, bobY: 0, facing: 1 };
+  if (zone === "washroom") {
+    const motion = washroomMotionAt(timeMs, actorPhaseFor(bot, index));
+    return {
+      state: "walk",
+      frame: 0,
+      bobY: motion.bobY,
+      facing: destinationFacing({ zone, actor, slot, targetCenterX }),
+      motion,
+    };
   }
-  if (seated || bot.state === "working") {
-    return { state: "working", frame: (timeMs / 1000) * ANIMATION_FPS.working, bobY: 0, facing: 1 };
-  }
-  return { state: "standby", frame: (timeMs / 1000) * ANIMATION_FPS.standby, bobY: 0, facing: 1 };
+  return { state: "walk", frame: 0, bobY: 0, facing: 1 };
 }
 
 export function stepActor(actor, now) {
@@ -1471,7 +1522,7 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
     }
     ctx.restore();
   }
-  if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors);
+  if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors, zone, layout);
 }
 
 export class OfficeRenderer {
