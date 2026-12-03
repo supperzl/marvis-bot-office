@@ -24,7 +24,7 @@ export const REQUIRED_PROP_KEYS = Object.freeze([...new Set(Object.values(RENDER
 export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
 export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
 export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, walk_up: WALK_VERTICAL_FPS, walk_down: WALK_VERTICAL_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
-export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, idleMs: 125 });
+export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, microMs: 80, idleMs: 125 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
 export const PRIMARY_BOT_NAME = "个人助理";
 export const CHAIR_ICON_FACTORS = Object.freeze({ boss: .39, standard: .47 });
@@ -1207,9 +1207,81 @@ export function destinationFacing({ zone = "desk", actor = {}, slot = null, targ
   return 1;
 }
 
+export function renderFrameIntervalMs({ bots = [], actors = new Map(), assignment = {} } = {}) {
+  const getActor = (id) => (actors instanceof Map ? actors.get(id) : actors?.[id]);
+  const hasActiveMotion = (bots || []).some((bot) => Boolean(getActor(bot.id)?.plan) || assignment?.[bot.id]?.zone === "treadmill" || Boolean(bot.needsDecision));
+  if (hasActiveMotion) return (1000 / RENDER_LOOP_CADENCE.activeFps) * 0.9;
+  const hasMicro = (bots || []).some((bot) => {
+    const zone = assignment?.[bot.id]?.zone;
+    return zone === "coffee" || zone === "smoking" || zone === "sofa";
+  });
+  return hasMicro ? RENDER_LOOP_CADENCE.microMs : RENDER_LOOP_CADENCE.idleMs;
+}
+
+function smooth01(x) {
+  const u = Math.max(0, Math.min(1, x));
+  return u * u * (3 - 2 * u);
+}
+
+export function actorPhaseFor(bot, index = 0) {
+  const id = botIdentity(bot, index);
+  let h = 2166136261;
+  for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return (((h >>> 0) % 6283) / 1000);
+}
+
+export function coffeeMotionAt(now = 0, phase = 0) {
+  const t = Math.max(0, Number(now) || 0) / 1000;
+  const ph = Number(phase) || 0;
+  const bobY = Math.sin((t * Math.PI * 2) / 2.8 + ph) * 0.85;
+  const cycle = ((t + ph * 0.79) % 5.0 + 5.0) % 5.0;
+  let cupLift = 0;
+  if (cycle < 0.45) cupLift = smooth01(cycle / 0.45);
+  else if (cycle < 0.95) cupLift = 1;
+  else if (cycle < 1.4) cupLift = smooth01((1.4 - cycle) / 0.45);
+  const cupOffsetX = cupLift * 2.2;
+  const cupOffsetY = -cupLift * 5.2;
+  const wisps = [0, 1, 2].map((i) => {
+    const wPhase = ((t * 0.52 + i * 0.33 + ph * 0.1) % 1 + 1) % 1;
+    return {
+      rise: 3 + wPhase * 13,
+      driftX: Math.sin(wPhase * Math.PI * 2 + i * 1.4) * 2.2,
+      opacity: Math.sin(wPhase * Math.PI) * 0.42,
+    };
+  });
+  return { bobY, cupLift, cupOffsetX, cupOffsetY, wisps };
+}
+
+export function smokingMotionAt(now = 0, phase = 0) {
+  const t = Math.max(0, Number(now) || 0) / 1000;
+  const ph = Number(phase) || 0;
+  const bobY = Math.sin((t * Math.PI * 2) / 2.9 + ph) * 0.85;
+  const cycle = ((t + ph * 0.87) % 5.5 + 5.5) % 5.5;
+  let handRaise = 0;
+  if (cycle < 0.45) handRaise = smooth01(cycle / 0.45);
+  else if (cycle < 1.0) handRaise = 1;
+  else if (cycle < 1.5) handRaise = smooth01((1.5 - cycle) / 0.5);
+  const inhaleGlow = cycle >= 0.35 && cycle <= 1.15 ? Math.sin(((cycle - 0.35) / 0.8) * Math.PI) : 0;
+  const handOffsetX = handRaise * 2.4;
+  const handOffsetY = -handRaise * 3.8;
+  const emberScale = 1 + inhaleGlow * 0.45;
+  const emberAlpha = 0.72 + inhaleGlow * 0.28;
+  const wisps = [0, 1].map((i) => {
+    const wPhase = ((t * 0.48 + i * 0.45 + ph * 0.11) % 1 + 1) % 1;
+    return {
+      rise: 3 + wPhase * 15,
+      driftX: Math.sin(wPhase * Math.PI * 2 + i * 1.6) * 2.6,
+      radius: 2.2 + wPhase * 2.6,
+      opacity: Math.sin(wPhase * Math.PI) * 0.34,
+    };
+  });
+  return { bobY, handRaise, handOffsetX, handOffsetY, inhaleGlow, emberScale, emberAlpha, wisps };
+}
+
 export function resolveActorPose({
   bot = {},
   actor = {},
+  index = 0,
   zone = "desk",
   seated = false,
   walking = false,
@@ -1252,12 +1324,24 @@ export function resolveActorPose({
       facing: destinationFacing({ zone: "decision", actor, slot, ownerCenterX }),
     };
   }
-  if (!seated && (zone === "coffee" || zone === "smoking")) {
+  if (!seated && zone === "coffee") {
+    const motion = coffeeMotionAt(timeMs, actorPhaseFor(bot, index));
     return {
       state: "walk",
       frame: 0,
-      bobY: 0,
+      bobY: motion.bobY,
       facing: destinationFacing({ zone, actor, slot, targetCenterX }),
+      motion,
+    };
+  }
+  if (!seated && zone === "smoking") {
+    const motion = smokingMotionAt(timeMs, actorPhaseFor(bot, index));
+    return {
+      state: "walk",
+      frame: 0,
+      bobY: motion.bobY,
+      facing: destinationFacing({ zone, actor, slot, targetCenterX }),
+      motion,
     };
   }
   if (!seated && zone === "sofa") {
@@ -1322,44 +1406,67 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
   const ownerCenterX = zoneTargetCenterX(layout, "decision");
   const slot = roomSlotPoint(layout, zone, assignment.slot || 0);
   const targetCenterX = zoneTargetCenterX(layout, zone);
-  const pose = resolveActorPose({ bot, actor, zone, seated, walking, now, ownerCenterX, slot, targetCenterX });
+  const pose = resolveActorPose({ bot, actor, index, zone, seated, walking, now, ownerCenterX, slot, targetCenterX });
   const scale = seated ? DESK_SEAT_RENDER.scale : layout.mode === "wide" ? .57 : .48;
   const drawX = seated ? desk.x : actor.x;
   const y = seated ? stationBounds(atlas, desk, isBoss(bot, index)).chairTop + DESK_SEAT_RENDER.bottomOffset : actor.y + 20 + pose.bobY;
   const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, pose.state, drawX, y, scale, pose.frame, pose.facing) || { width: 42, height: 62 };
   const dir = pose.facing === -1 ? -1 : 1;
   if (!seated && zone === "coffee" && !walking) {
-    const cupX = dir === -1 ? actor.x + sprite.width * .18 : actor.x - sprite.width * .52;
-    const steamX = dir === -1 ? actor.x + sprite.width * .32 : actor.x - sprite.width * .25;
-    drawProp(ctx, atlas, "coffee_cup", cupX, actor.y - sprite.height * .19, scale * .9);
+    const m = pose.motion || coffeeMotionAt(now, actorPhaseFor(bot, index));
+    const cupX = (dir === -1 ? actor.x + sprite.width * .18 : actor.x - sprite.width * .52) - dir * m.cupOffsetX;
+    const cupY = actor.y - sprite.height * .19 + m.bobY + m.cupOffsetY;
+    const steamX = (dir === -1 ? actor.x + sprite.width * .32 : actor.x - sprite.width * .25) - dir * m.cupOffsetX;
+    const steamY = actor.y - sprite.height * .32 + m.bobY + m.cupOffsetY;
+    drawProp(ctx, atlas, "coffee_cup", cupX, cupY, scale * .9);
     ctx.save();
-    ctx.strokeStyle = "rgba(120,113,108,.42)";
-    ctx.beginPath();
-    ctx.moveTo(steamX, actor.y - sprite.height * .32);
-    ctx.quadraticCurveTo(steamX - dir * sprite.width * .12, actor.y - sprite.height * .51, steamX - dir * sprite.width * .05, actor.y - sprite.height * .62);
-    ctx.stroke();
+    ctx.lineWidth = 1.1;
+    ctx.lineCap = "round";
+    for (let i = 0; i < m.wisps.length; i += 1) {
+      const wisp = m.wisps[i];
+      if (wisp.opacity <= 0.02) continue;
+      ctx.strokeStyle = theme.dark
+        ? `rgba(226,232,240,${(wisp.opacity * 0.85).toFixed(3)})`
+        : `rgba(120,113,108,${wisp.opacity.toFixed(3)})`;
+      const wx = steamX + (i - 1) * 2.2;
+      ctx.beginPath();
+      ctx.moveTo(wx, steamY);
+      ctx.quadraticCurveTo(wx + wisp.driftX, steamY - wisp.rise * 0.55, wx + wisp.driftX * 0.65, steamY - wisp.rise);
+      ctx.stroke();
+    }
     ctx.restore();
   }
   if (!seated && zone === "smoking" && !walking) {
-    const x = dir === -1 ? actor.x + sprite.width * .32 : actor.x - sprite.width * .42;
+    const m = pose.motion || smokingMotionAt(now, actorPhaseFor(bot, index));
+    const x = (dir === -1 ? actor.x + sprite.width * .32 : actor.x - sprite.width * .42) - dir * m.handOffsetX;
     const tipX = x - dir * 10;
-    const ySmoke = actor.y - sprite.height * .26;
+    const ySmoke = actor.y - sprite.height * .26 + m.bobY + m.handOffsetY;
     ctx.save();
-    ctx.strokeStyle = "#f8fafc";
-    ctx.lineWidth = 2.3;
+    ctx.strokeStyle = theme.dark ? "#e2e8f0" : "#f8fafc";
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(x, ySmoke);
     ctx.lineTo(tipX, ySmoke - 2);
     ctx.stroke();
-    ctx.fillStyle = "#f97316";
-    ctx.beginPath();
-    ctx.arc(tipX - dir, ySmoke - 2, 2, 0, Math.PI * 2);
-    ctx.fill();
-    for (let part = 0; part < 3; part += 1) {
-      const phase = (now / 1000 * .75 + part * .32) % 1;
-      ctx.strokeStyle = `rgba(100,116,139,${.4 * (1 - phase)})`;
+    if (m.inhaleGlow > 0.05) {
+      ctx.fillStyle = `rgba(249,115,22,${(0.24 * m.inhaleGlow).toFixed(3)})`;
       ctx.beginPath();
-      ctx.arc(tipX - dir * 2 - Math.sin(phase * 5 + part) * 4, ySmoke - 5 - phase * 22, 3 + phase * 4, 0, Math.PI * 1.5);
+      ctx.arc(tipX - dir, ySmoke - 2, 3.2 * m.emberScale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = `rgba(234,88,12,${m.emberAlpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(tipX - dir, ySmoke - 2, 1.7 * m.emberScale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.1;
+    for (const wisp of m.wisps) {
+      if (wisp.opacity <= 0.02) continue;
+      ctx.strokeStyle = theme.dark
+        ? `rgba(203,213,225,${wisp.opacity.toFixed(3)})`
+        : `rgba(100,116,139,${wisp.opacity.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(tipX - dir * 2 + wisp.driftX, ySmoke - 4 - wisp.rise, wisp.radius, 0, Math.PI * 1.45);
       ctx.stroke();
     }
     ctx.restore();
@@ -1456,8 +1563,7 @@ export class OfficeRenderer {
   }
   loop(now) {
     if (document.hidden) { this.running = false; return; }
-    const active = this.bots.some((bot) => Boolean(this.actors.get(bot.id)?.plan) || this.assignment[bot.id]?.zone === "treadmill" || Boolean(bot.needsDecision));
-    const minInterval = active ? (1000 / RENDER_LOOP_CADENCE.activeFps) * 0.9 : RENDER_LOOP_CADENCE.idleMs;
+    const minInterval = renderFrameIntervalMs({ bots: this.bots, actors: this.actors, assignment: this.assignment });
     if (now - this.lastFrame >= minInterval) { this.lastFrame = now; this.draw(now); }
     requestAnimationFrame(this.loop);
   }

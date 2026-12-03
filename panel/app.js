@@ -1,5 +1,5 @@
 import { OfficeRenderer } from "./renderer.js";
-import { allocateSlots } from "./slacking.js";
+import { allocateSlots, createSlotExpiryController, SLOT_RECHECK_INTERVAL_MS } from "./slacking.js";
 import { closeInspector, showBotInspector, showOwnerInspector } from "./inspector.js";
 import { strings } from "./i18n.js";
 import { applyPanelSnapshot, panelEmptyState, reconcileOwnerFromSnapshot } from "./snapshot-policy.js";
@@ -120,4 +120,25 @@ async function refresh(force = false) {
 if (window.orca?.plugin?.on) window.orca.plugin.on("office.snapshot", (next) => apply(next));
 window.addEventListener("keydown", (event) => { if (event.key === "Escape") closeInspector(inspector); });
 window.__marvisInjectSnapshot = (next) => apply(next);
+
+window.__marvisDisposeSlotTimer?.();
+const slotExpiryController = createSlotExpiryController({
+  getSnapshot: () => snapshot,
+  getAssignments: () => assignments,
+  setAssignments: (next) => { assignments = next; },
+  onChange: () => {
+    renderer.update({
+      bots: snapshot.bots || [],
+      assignment: assignments,
+      ownerMode: ownerState.mode,
+      ownerImage: ownerState.image || "",
+      language: snapshot.settings?.language,
+    });
+  },
+  intervalMs: SLOT_RECHECK_INTERVAL_MS,
+});
+window.__marvisDisposeSlotTimer = slotExpiryController.dispose;
+window.addEventListener("pagehide", slotExpiryController.dispose);
+window.addEventListener("beforeunload", slotExpiryController.dispose);
+
 await refresh(false);

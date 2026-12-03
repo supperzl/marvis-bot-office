@@ -19,7 +19,15 @@ import {
   roomSlotPoint,
   STATION_METRICS,
 } from "../panel/layout.js";
-import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
+import {
+  allocateSlots,
+  assignmentsChanged,
+  createSlotExpiryController,
+  shouldReallocateSlots,
+  SLOT_LIMITS,
+  SLOT_RECHECK_INTERVAL_MS,
+  ZONE_DWELL_MINUTES,
+} from "../panel/slacking.js";
 import {
   compactPath,
   doorwayGraph,
@@ -49,12 +57,14 @@ import { resolveAgentIcon } from "../panel/agent-icons.js";
 import { contrastRatio, parseCssRgb, readThemeFromCss, rgbFromCss, subscribeThemeChanges, themeFromColors } from "../panel/theme.js";
 import { readFileSync } from "node:fs";
 import {
+  actorPhaseFor,
   ANIMATION_FPS,
   ARCHITECTURE_RENDER_CONFIG,
   assignBotStations,
   buildOfficeRenderOrder,
   CHAIR_ICON_FACTORS,
   chairIconPosition,
+  coffeeMotionAt,
   DECISION_BOB,
   decisionWaitFacing,
   DEFAULT_SCARVES,
@@ -69,9 +79,11 @@ import {
   orderBotsStably,
   RENDER_LOOP_CADENCE,
   RENDER_PROP_PLAN,
+  renderFrameIntervalMs,
   REQUIRED_PROP_KEYS,
   resolveActorPose,
   scarfFor,
+  smokingMotionAt,
   stationBounds,
   stepActor,
 } from "../panel/renderer.js";
@@ -418,8 +430,14 @@ test("action-frame resolver uses full standing walk_0 for coffee and smoking whi
   const decisionPose = resolveActorPose({ bot: { needsDecision: true }, actor: { x: 100 }, zone: "decision", seated: false, walking: false, now: 1200, ownerCenterX: 180 });
   const treadmillPose = resolveActorPose({ zone: "treadmill", seated: false, walking: false, now: 1000 });
 
-  assert.deepEqual(coffeePose, { state: "walk", frame: 0, bobY: 0, facing: 1 });
-  assert.deepEqual(smokingPose, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+  assert.equal(coffeePose.state, "walk");
+  assert.equal(coffeePose.frame, 0);
+  assert.equal(coffeePose.facing, 1);
+  assert.ok(Math.abs(coffeePose.bobY) <= 1.5);
+  assert.equal(smokingPose.state, "walk");
+  assert.equal(smokingPose.frame, 0);
+  assert.equal(smokingPose.facing, 1);
+  assert.ok(Math.abs(smokingPose.bobY) <= 1.5);
   assert.equal(deskWorkingPose.state, "working");
   assert.equal(deskIdleSeatedPose.state, "working");
   assert.equal(sofaPose.state, "standby");
@@ -692,9 +710,15 @@ test("four-direction walk selection chooses unflipped walk_up/walk_down at 12 FP
   assert.equal(waitPose.state, "walk");
   assert.equal(waitPose.frame, 0);
   const coffeeIdle = resolveActorPose({ actor, zone: "coffee", walking: false, now: 5000 });
-  assert.deepEqual(coffeeIdle, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+  assert.equal(coffeeIdle.state, "walk");
+  assert.equal(coffeeIdle.frame, 0);
+  assert.equal(coffeeIdle.facing, 1);
+  assert.ok(Math.abs(coffeeIdle.bobY) <= 1.5);
   const smokingIdle = resolveActorPose({ actor, zone: "smoking", walking: false, now: 5000 });
-  assert.deepEqual(smokingIdle, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+  assert.equal(smokingIdle.state, "walk");
+  assert.equal(smokingIdle.frame, 0);
+  assert.equal(smokingIdle.facing, 1);
+  assert.ok(Math.abs(smokingIdle.bobY) <= 1.5);
 });
 
 test("atlas exposes 21 walk frames plus 12 walk_up and 12 walk_down 70x101 frames compatible with SpriteAtlas drawing", () => {
@@ -1314,12 +1338,14 @@ test("easeInOutQuad curve and leading vertical pre-facing operate smoothly while
   assert.ok(rendererSrc.includes("RENDER_LOOP_CADENCE.activeFps"));
   assert.equal(rendererSrc.includes("1000 / 30"), false);
 
-  // Confirm smoking idle never cycles frames over time.
+  // Confirm smoking idle stays frozen at walk_0 while allowing bounded staggered breathing motion.
   const s1 = resolveActorPose({ zone: "smoking", walking: false, now: 1000 });
   const s2 = resolveActorPose({ zone: "smoking", walking: false, now: 5500 });
   assert.equal(s1.state, "walk");
   assert.equal(s1.frame, 0);
-  assert.deepEqual(s1, s2);
+  assert.equal(s2.state, "walk");
+  assert.equal(s2.frame, 0);
+  assert.ok(Math.abs(s1.bobY) <= 1.5 && Math.abs(s2.bobY) <= 1.5);
 });
 
 test("route-wide easeInOutQuad traverses multi-corner collision-free office routes continuously with zero corner stops", () => {
@@ -1453,20 +1479,18 @@ test("four-direction resolver completes one 1s cycle at 12 FPS vertically and 21
   assert.equal(walkDirectionFor(0, -10, -1).facing, 1);
   assert.equal(walkDirectionFor(0, 10, -1).facing, 1);
 
-  // Rest poses at coffee, smoking, and decision wait remain at static walk frame 0 with preserved facing.
+  // Rest poses at coffee, smoking, and decision wait remain at static walk frame 0 with preserved facing and bounded breathing.
   const actor = { x: 100, y: 100, facing: -1 };
-  assert.deepEqual(resolveActorPose({ actor, zone: "coffee", walking: false, now: 3456, targetCenterX: 160 }), {
-    state: "walk",
-    frame: 0,
-    bobY: 0,
-    facing: -1,
-  });
-  assert.deepEqual(resolveActorPose({ actor, zone: "smoking", walking: false, now: 3456, targetCenterX: 40 }), {
-    state: "walk",
-    frame: 0,
-    bobY: 0,
-    facing: 1,
-  });
+  const coffeeRest = resolveActorPose({ actor, zone: "coffee", walking: false, now: 3456, targetCenterX: 160 });
+  assert.equal(coffeeRest.state, "walk");
+  assert.equal(coffeeRest.frame, 0);
+  assert.equal(coffeeRest.facing, -1);
+  assert.ok(Math.abs(coffeeRest.bobY) <= 1.5);
+  const smokeRest = resolveActorPose({ actor, zone: "smoking", walking: false, now: 3456, targetCenterX: 40 });
+  assert.equal(smokeRest.state, "walk");
+  assert.equal(smokeRest.frame, 0);
+  assert.equal(smokeRest.facing, 1);
+  assert.ok(Math.abs(smokeRest.bobY) <= 1.5);
   const decPose = resolveActorPose({ bot: { needsDecision: true }, actor, zone: "decision", walking: false, now: 3456, ownerCenterX: 180 });
   assert.equal(decPose.state, "walk");
   assert.equal(decPose.frame, 0);
@@ -1691,4 +1715,158 @@ test("2.5D office render order sorts stations and walkers by feet/chair baseline
   const orderIdx = rendererSrc.indexOf("buildOfficeRenderOrder({ stations, walkers })");
   const bubbleIdx = rendererSrc.indexOf("drawBubble(ctx, bot, actor, layout, bot.decisionCount)");
   assert.ok(orderIdx > 0 && bubbleIdx > orderIdx, "drawBubble overlay must run after buildOfficeRenderOrder loop");
+});
+
+test("idle bots deterministically rotate away from expired coffee lock-in across all zones and periodic standby without exceeding capacities", () => {
+  const bots = [
+    { id: "bots-creator", name: "Bots Creator", state: "idle", lastActivityAt: 0 },
+    { id: "frontend-designer", name: "前端设计", state: "idle", lastActivityAt: 0 },
+    { id: "backend-dev", name: "软件开发", state: "idle", lastActivityAt: 0 },
+    { id: "ops-deploy", name: "运维部署", state: "idle", lastActivityAt: 0 },
+    { id: "researcher", name: "需求调研", state: "idle", lastActivityAt: 0 },
+  ];
+
+  let now = 30 * 60_000;
+  let alloc = allocateSlots(bots, { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true });
+  // Identical inputs yield identical deterministic assignments.
+  assert.deepEqual(alloc, allocateSlots(bots, { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true }));
+
+  const history = Object.fromEntries(bots.map((b) => [b.id, [alloc[b.id].zone]]));
+  for (let step = 0; step < 60; step += 1) {
+    const earliestExpiry = Math.min(...Object.values(alloc).map((entry) => entry.until));
+    const prev = alloc;
+    now = earliestExpiry;
+    alloc = allocateSlots(bots, { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true, previous: prev });
+
+    // Validate capacities and natural dwell windows on every step.
+    for (const [zone, limit] of Object.entries(SLOT_LIMITS)) {
+      assert.ok(Object.values(alloc).filter((e) => e.zone === zone).length <= limit, `${zone} exceeded at step ${step}`);
+    }
+    for (const bot of bots) {
+      const old = prev[bot.id];
+      const next = alloc[bot.id];
+      if (old.until > now) {
+        assert.equal(next.zone, old.zone, `${bot.id} jittered before expiry`);
+        assert.equal(next.slot, old.slot, `${bot.id} slot changed before expiry`);
+        assert.equal(next.until, old.until, `${bot.id} until changed before expiry`);
+      } else {
+        assert.notEqual(next.zone, old.zone, `${bot.id} failed to rotate out of ${old.zone} at step ${step}`);
+        const [minM, maxM] = ZONE_DWELL_MINUTES[next.zone];
+        const actualMin = (next.until - now) / 60_000;
+        assert.ok(actualMin >= minM - 1e-6 && actualMin <= maxM + 1e-6, `${bot.id} ${next.zone} dwell ${actualMin}m out of [${minM}, ${maxM}]`);
+      }
+      if (history[bot.id].at(-1) !== next.zone) history[bot.id].push(next.zone);
+    }
+  }
+
+  for (const bot of bots) {
+    const visited = new Set(history[bot.id]);
+    for (const expectedZone of ["coffee", "smoking", "sofa", "treadmill", "washroom", "standby"]) {
+      assert.ok(visited.has(expectedZone), `${bot.id} never rotated to ${expectedZone}: visited=${[...visited]}`);
+    }
+  }
+});
+
+test("shouldReallocateSlots and client expiry controller stay quiet until expiry, honor visibility, and never call worker", () => {
+  const bots = [
+    { id: "bots-creator", state: "idle", lastActivityAt: 0 },
+    { id: "frontend-designer", state: "idle", lastActivityAt: 0 },
+  ];
+  let now = 20 * 60_000;
+  let current = allocateSlots(bots, { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true });
+
+  assert.equal(shouldReallocateSlots(current, now + 10_000), false);
+  const firstExpiry = Math.min(...Object.values(current).map((e) => e.until));
+  assert.equal(shouldReallocateSlots(current, firstExpiry), true);
+  // Decision / working assignments never trigger slacking expiry recheck on their own.
+  assert.equal(shouldReallocateSlots({ w: { priority: 1, zone: "desk", until: 0 } }, firstExpiry), false);
+
+  assert.equal(assignmentsChanged(current, { ...current }), false);
+
+  const snapshot = { bots, settings: { idleSlackDelayMinutes: 2, enableIdleSlacking: true } };
+  const doc = {
+    hidden: false,
+    listeners: new Map(),
+    addEventListener(type, fn) { this.listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (this.listeners.get(type) === fn) this.listeners.delete(type); },
+  };
+  let clearedId = null;
+  let updates = 0;
+  const ctrl = createSlotExpiryController({
+    getSnapshot: () => snapshot,
+    getAssignments: () => current,
+    setAssignments: (next) => { current = next; },
+    onChange: () => { updates += 1; },
+    intervalMs: SLOT_RECHECK_INTERVAL_MS,
+    doc,
+    setIntervalFn: () => 42,
+    clearIntervalFn: (id) => { clearedId = id; },
+    nowFn: () => now,
+  });
+  assert.equal(SLOT_RECHECK_INTERVAL_MS, 15_000);
+
+  // Unexpired: stays completely quiet.
+  now += 5000;
+  assert.equal(ctrl.check(), false);
+  assert.equal(updates, 0);
+
+  // Hidden document: skips work even when expired; visibility restoration triggers immediate local re-allocation.
+  now = firstExpiry;
+  doc.hidden = true;
+  assert.equal(ctrl.check(), false);
+  assert.equal(updates, 0);
+  doc.hidden = false;
+  doc.listeners.get("visibilitychange")();
+  assert.equal(updates, 1);
+
+  ctrl.dispose();
+  assert.equal(clearedId, 42);
+  assert.equal(doc.listeners.has("visibilitychange"), false);
+  assert.equal(ctrl.check(), false);
+});
+
+test("coffee/smoking microanimations stay restrained at walk_0 with staggered phases and 80ms micro render interval", () => {
+  const botA = { id: "a", name: "前端设计" };
+  const botB = { id: "b", name: "Bots Creator" };
+  const phaseA = actorPhaseFor(botA, 0);
+  const phaseB = actorPhaseFor(botB, 1);
+  assert.notEqual(phaseA, phaseB);
+
+  const cupOffsets = new Set();
+  const handOffsets = new Set();
+  const emberScales = new Set();
+  for (let ms = 0; ms <= 6000; ms += 250) {
+    const cm = coffeeMotionAt(ms, phaseA);
+    assert.ok(Math.abs(cm.bobY) <= 1.0);
+    assert.ok(cm.cupLift >= 0 && cm.cupLift <= 1);
+    assert.ok(cm.cupOffsetY <= 0 && cm.cupOffsetY >= -6);
+    assert.equal(cm.wisps.length, 3);
+    for (const w of cm.wisps) assert.ok(w.opacity >= 0 && w.opacity <= 0.45);
+    cupOffsets.add(Number(cm.cupOffsetY.toFixed(2)));
+
+    const sm = smokingMotionAt(ms, phaseB);
+    assert.ok(Math.abs(sm.bobY) <= 1.0);
+    assert.ok(sm.handRaise >= 0 && sm.handRaise <= 1);
+    assert.ok(sm.emberScale >= 1 && sm.emberScale <= 1.5);
+    assert.equal(sm.wisps.length, 2);
+    for (const w of sm.wisps) assert.ok(w.opacity >= 0 && w.opacity <= 0.38);
+    handOffsets.add(Number(sm.handOffsetY.toFixed(2)));
+    emberScales.add(Number(sm.emberScale.toFixed(2)));
+
+    const poseCoffee = resolveActorPose({ bot: botA, index: 0, zone: "coffee", walking: false, now: ms });
+    const poseSmoke = resolveActorPose({ bot: botB, index: 1, zone: "smoking", walking: false, now: ms });
+    assert.equal(poseCoffee.state, "walk");
+    assert.equal(poseCoffee.frame, 0);
+    assert.ok(Math.abs(poseCoffee.bobY) <= 1.5);
+    assert.equal(poseSmoke.state, "walk");
+    assert.equal(poseSmoke.frame, 0);
+    assert.ok(Math.abs(poseSmoke.bobY) <= 1.5);
+  }
+  assert.ok(cupOffsets.size >= 3 && handOffsets.size >= 3 && emberScales.size >= 2);
+
+  // Three-tier render cadence: 60fps active motion -> 80ms coffee/smoking/sofa microanimation -> 125ms static low power.
+  assert.ok(renderFrameIntervalMs({ bots: [botA], actors: new Map([[botA.id, { plan: { segments: [{}] } }]]), assignment: {} }) < 20);
+  assert.equal(renderFrameIntervalMs({ bots: [botA], actors: new Map(), assignment: { [botA.id]: { zone: "coffee" } } }), 80);
+  assert.equal(renderFrameIntervalMs({ bots: [botB], actors: new Map(), assignment: { [botB.id]: { zone: "smoking" } } }), 80);
+  assert.equal(renderFrameIntervalMs({ bots: [botA], actors: new Map(), assignment: { [botA.id]: { zone: "desk" } } }), 125);
 });
