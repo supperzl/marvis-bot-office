@@ -2,10 +2,15 @@ export const WALK_SPEED_MIN = 50;
 export const WALK_SPEED_MAX = 58;
 export const WALK_SPEED = 55;
 export const WALK_FPS = 4.4;
+export const MIN_SEGMENT_LENGTH = 3;
+export const MIN_SEGMENT_DURATION_MS = 30;
 
 function point(x, y) { return { x: Math.round(x), y: Math.round(y) }; }
 function key(pointLike) { return `${Math.round(pointLike.x)},${Math.round(pointLike.y)}`; }
 function orthogonal(a, b) { return a.x === b.x || a.y === b.y; }
+function segLength(a, b) { return Math.abs(b.x - a.x) + Math.abs(b.y - a.y); }
+function collinear(a, b, c) { return (a.x === b.x && b.x === c.x) || (a.y === b.y && b.y === c.y); }
+
 function segmentIntersects(a, b, c, d) {
   if (a.x === b.x && c.y === d.y) return c.x <= a.x && a.x <= d.x && Math.min(a.y, b.y) <= c.y && c.y <= Math.max(a.y, b.y);
   if (a.y === b.y && c.x === d.x) return c.y <= a.y && a.y <= d.y && Math.min(a.x, b.x) <= c.x && c.x <= Math.max(a.x, b.x);
@@ -58,30 +63,56 @@ function addEdge(graph, from, to, via = []) {
   const path = [graph.nodes[from], ...via, graph.nodes[to]];
   for (let index = 1; index < path.length; index += 1) if (!orthogonal(path[index - 1], path[index])) throw new Error(`non-orthogonal edge ${from} -> ${to}`);
   graph.edges[from] ||= []; graph.edges[to] ||= [];
-  const distance = path.slice(1).reduce((sum, node, index) => sum + Math.abs(node.x - path[index].x) + Math.abs(node.y - path[index].y), 0);
+  const distance = path.slice(1).reduce((sum, node, index) => sum + segLength(path[index], node), 0);
   graph.edges[from].push({ to, path, distance });
   graph.edges[to].push({ to: from, path: [...path].reverse(), distance });
 }
 
+function connectVerticalSpine(graph, entries) {
+  const sorted = [...entries].sort((a, b) => (a.y - b.y) || (a.priority - b.priority) || a.name.localeCompare(b.name));
+  let anchor = null;
+  for (const entry of sorted) {
+    if (anchor && anchor.y === entry.y) {
+      addEdge(graph, entry.name, anchor.name);
+      continue;
+    }
+    if (anchor) addEdge(graph, anchor.name, entry.name);
+    anchor = entry;
+  }
+}
+
 function addWide(layout, graph) {
-  const { decision, lounge, smoking, restroom, extra } = layout.rooms;
+  const { decision, lounge, restroom, extra } = layout.rooms;
   const h = layout.hall;
-  const washHub = layout.fixtures?.washroom?.hub || point(restroom.x + restroom.w - 44, h.bot);
+  const lng = layout.fixtures.lounge;
+  const smk = layout.fixtures.smoking;
+  const wsh = layout.fixtures.washroom;
+
   Object.assign(graph.nodes, {
-    hall_top: point(h.x, h.top), hall_mid: point(h.x, h.mid), hall_bot: point(h.x, h.bot),
-    door_decision: point(decision.x + decision.w, h.top), decision_hub: point(decision.x + decision.w - 50, h.top),
-    door_lounge: point(lounge.x + lounge.w, h.mid), lounge_hub: point(lounge.x + lounge.w - 56, h.mid),
-    coffee: point(lounge.x + 76, lounge.y + 148), treadmill: point(lounge.x + lounge.w - 76, lounge.y + lounge.h - 62),
-    door_smoking: point(smoking.x + smoking.w - 42, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 42, smoking.y + 42),
-    door_restroom: point(restroom.x + restroom.w, h.bot), restroom_hub: point(washHub.x, h.bot),
+    hall_top: point(h.x, h.top),
+    hall_mid: point(h.x, h.mid),
+    hall_bot: point(h.x, h.bot),
+    door_decision: point(decision.x + decision.w, h.top),
+    decision_hub: point(decision.x + decision.w - 42, h.top),
+    door_lounge: point(lounge.x + lounge.w, h.mid),
+    lounge_hub: point(lng.spineX, h.mid),
+    coffee: point(lng.coffeeNode.x, lng.coffeeNode.y),
+    treadmill: point(lng.treadmillSlot.x, lng.treadmillSlot.y),
+    door_smoking: point(lng.spineX, lounge.y + lounge.h),
+    smoking_hub: point(lng.spineX, smk.hub.y),
+    door_restroom: point(restroom.x + restroom.w, h.bot),
+    restroom_hub: point(wsh.hub.x, h.bot),
   });
-  addEdge(graph, "hall_top", "door_decision"); addEdge(graph, "door_decision", "decision_hub");
-  addEdge(graph, "hall_mid", "door_lounge"); addEdge(graph, "door_lounge", "lounge_hub");
-  addEdge(graph, "lounge_hub", "coffee", [point(graph.nodes.lounge_hub.x, graph.nodes.coffee.y)]);
-  addEdge(graph, "lounge_hub", "treadmill", [point(graph.nodes.lounge_hub.x, graph.nodes.treadmill.y)]);
-  addEdge(graph, "lounge_hub", "door_smoking", [point(graph.nodes.door_smoking.x, graph.nodes.lounge_hub.y)]);
+  addEdge(graph, "hall_top", "door_decision");
+  addEdge(graph, "door_decision", "decision_hub");
+  addEdge(graph, "hall_mid", "door_lounge");
+  addEdge(graph, "door_lounge", "lounge_hub");
+  addEdge(graph, "lounge_hub", "coffee", [point(lng.spineX, lng.coffeeNode.y)]);
+  addEdge(graph, "lounge_hub", "treadmill", [point(lng.treadmillSlot.x, h.mid)]);
+  addEdge(graph, "lounge_hub", "door_smoking");
   addEdge(graph, "door_smoking", "smoking_hub");
-  addEdge(graph, "hall_bot", "door_restroom"); addEdge(graph, "door_restroom", "restroom_hub");
+  addEdge(graph, "hall_bot", "door_restroom");
+  addEdge(graph, "door_restroom", "restroom_hub");
 
   const spineEntries = [
     { name: "hall_top", y: graph.nodes.hall_top.y, priority: 0 },
@@ -107,48 +138,82 @@ function addWide(layout, graph) {
     addEdge(graph, `${desk.id}:side`, `${desk.id}:hall`);
     spineEntries.push({ name: `${desk.id}:hall`, y: graph.nodes[`${desk.id}:hall`].y, priority: 1 });
   }
-  spineEntries.sort((a, b) => (a.y - b.y) || (a.priority - b.priority) || a.name.localeCompare(b.name));
-  let anchor = null;
-  for (const entry of spineEntries) {
-    if (anchor && anchor.y === entry.y) {
-      addEdge(graph, entry.name, anchor.name);
-      continue;
-    }
-    if (anchor) addEdge(graph, anchor.name, entry.name);
-    anchor = entry;
-  }
+  connectVerticalSpine(graph, spineEntries);
   graph.forbidden = [restroom];
-  graph.washroomObstacles = layout.obstacles?.washroom || [];
+  graph.officeObstacles = layout.obstacles?.office || [];
+  graph.decisionObstacles = layout.obstacles?.decision || [];
+  graph.loungeObstacles = layout.obstacles?.lounge || [];
   graph.smokingObstacles = layout.obstacles?.smoking || [];
+  graph.washroomObstacles = layout.obstacles?.washroom || [];
 }
 
 function addNarrow(layout, graph) {
-  const { decision, lounge, smoking, restroom, office } = layout.rooms;
+  const { decision, lounge, restroom, office } = layout.rooms;
   const cx = layout.hall.x;
-  const washHub = layout.fixtures?.washroom?.hub || point(restroom.x + 42, restroom.y + 42);
+  const dec = layout.fixtures.decision;
+  const lng = layout.fixtures.lounge;
+  const smk = layout.fixtures.smoking;
+  const wsh = layout.fixtures.washroom;
+
   Object.assign(graph.nodes, {
-    decision_hub: point(cx, decision.y + 98), door_dec_studio: point(cx, decision.y + decision.h), studio_center_aisle: point(cx, office.y + 42),
-    door_studio_lounge: point(cx, office.y + office.h), lounge_hub: point(cx, lounge.y + 72),
-    coffee: point(lounge.x + 70, lounge.y + 150), treadmill: point(lounge.x + lounge.w - 70, lounge.y + 150),
-    door_lounge_smoking: point(smoking.x + smoking.w - 38, lounge.y + lounge.h), smoking_hub: point(smoking.x + smoking.w - 38, smoking.y + 42),
-    door_lounge_restroom: point(restroom.x + 42, lounge.y + lounge.h), restroom_hub: point(restroom.x + 42, washHub.y),
+    decision_hub: point(cx, dec.channelY),
+    door_dec_studio: point(cx, decision.y + decision.h),
+    studio_center_aisle: point(cx, office.y + 36),
+    door_studio_lounge: point(cx, office.y + office.h),
+    lounge_hub: point(cx, lng.loungeDoorY),
+    coffee: point(lng.coffeeNode.x, lng.coffeeNode.y),
+    treadmill: point(lng.treadmillSlot.x, lng.treadmillSlot.y),
+    door_lounge_smoking: point(smk.hub.x, lounge.y + lounge.h),
+    smoking_hub: point(smk.hub.x, smk.hub.y),
+    door_lounge_restroom: point(wsh.doorX, lounge.y + lounge.h),
+    restroom_hub: point(wsh.doorX, wsh.hub.y),
   });
-  addEdge(graph, "decision_hub", "door_dec_studio"); addEdge(graph, "door_dec_studio", "studio_center_aisle"); addEdge(graph, "studio_center_aisle", "door_studio_lounge"); addEdge(graph, "door_studio_lounge", "lounge_hub");
-  addEdge(graph, "lounge_hub", "coffee", [point(graph.nodes.coffee.x, graph.nodes.lounge_hub.y)]);
-  addEdge(graph, "lounge_hub", "treadmill", [point(graph.nodes.treadmill.x, graph.nodes.lounge_hub.y)]);
-  addEdge(graph, "lounge_hub", "door_lounge_smoking", [point(graph.nodes.door_lounge_smoking.x, graph.nodes.lounge_hub.y)]); addEdge(graph, "door_lounge_smoking", "smoking_hub");
-  addEdge(graph, "lounge_hub", "door_lounge_restroom", [point(graph.nodes.door_lounge_restroom.x, graph.nodes.lounge_hub.y)]); addEdge(graph, "door_lounge_restroom", "restroom_hub");
+  addEdge(graph, "decision_hub", "door_dec_studio");
+  addEdge(graph, "door_studio_lounge", "lounge_hub");
+  addEdge(graph, "lounge_hub", "coffee", [point(lng.coffeeNode.x, lng.loungeDoorY)]);
+  addEdge(graph, "lounge_hub", "treadmill", [point(lng.treadmillSlot.x, lng.loungeDoorY)]);
+  addEdge(graph, "lounge_hub", "door_lounge_smoking", [point(smk.hub.x, lng.loungeDoorY)]);
+  addEdge(graph, "door_lounge_smoking", "smoking_hub");
+  addEdge(graph, "lounge_hub", "door_lounge_restroom", [point(wsh.doorX, lng.loungeDoorY)]);
+  addEdge(graph, "door_lounge_restroom", "restroom_hub");
+
+  const spineEntries = [
+    { name: "door_dec_studio", y: graph.nodes.door_dec_studio.y, priority: 0 },
+    { name: "studio_center_aisle", y: graph.nodes.studio_center_aisle.y, priority: 0 },
+    { name: "door_studio_lounge", y: graph.nodes.door_studio_lounge.y, priority: 0 },
+  ];
   for (const desk of layout.desks) {
-    graph.nodes[desk.id] = point(desk.x, desk.y); graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y); graph.nodes[`${desk.id}:side`] = point(desk.side.x, desk.front.y); graph.nodes[`${desk.id}:aisle`] = point(cx, desk.front.y);
-    addEdge(graph, desk.id, `${desk.id}:front`); addEdge(graph, `${desk.id}:front`, `${desk.id}:side`); addEdge(graph, `${desk.id}:side`, `${desk.id}:aisle`); addEdge(graph, `${desk.id}:aisle`, "studio_center_aisle");
+    graph.nodes[desk.id] = point(desk.x, desk.y);
+    graph.nodes[`${desk.id}:front`] = point(desk.front.x, desk.front.y);
+    graph.nodes[`${desk.id}:side`] = point(desk.side.x, desk.side.y);
+    graph.nodes[`${desk.id}:aisle`] = point(cx, desk.side.y);
+    addEdge(graph, desk.id, `${desk.id}:front`);
+    addEdge(graph, `${desk.id}:front`, `${desk.id}:side`);
+    addEdge(graph, `${desk.id}:side`, `${desk.id}:aisle`);
+    spineEntries.push({ name: `${desk.id}:aisle`, y: graph.nodes[`${desk.id}:aisle`].y, priority: 1 });
   }
+  connectVerticalSpine(graph, spineEntries);
   graph.forbidden = [restroom];
-  graph.washroomObstacles = layout.obstacles?.washroom || [];
+  graph.officeObstacles = layout.obstacles?.office || [];
+  graph.decisionObstacles = layout.obstacles?.decision || [];
+  graph.loungeObstacles = layout.obstacles?.lounge || [];
   graph.smokingObstacles = layout.obstacles?.smoking || [];
+  graph.washroomObstacles = layout.obstacles?.washroom || [];
 }
 
 export function doorwayGraph(layout) {
-  const graph = { layout, nodes: {}, edges: {}, walls: [], forbidden: [], washroomObstacles: [], smokingObstacles: [] };
+  const graph = {
+    layout,
+    nodes: {},
+    edges: {},
+    walls: [],
+    forbidden: [],
+    officeObstacles: [],
+    decisionObstacles: [],
+    loungeObstacles: [],
+    washroomObstacles: [],
+    smokingObstacles: [],
+  };
   if (layout.mode === "wide") addWide(layout, graph); else addNarrow(layout, graph);
   graph.walls = solidWalls(layout, graph);
   return graph;
@@ -185,14 +250,120 @@ function appendOrthogonal(points, next, horizontalFirst = false) {
   points.push(dest);
 }
 
+function cleanOrthogonalPoints(points, preserveKeys) {
+  let pts = points.map((p) => point(p.x, p.y));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const deduped = [];
+    for (const pt of pts) {
+      if (!deduped.length || key(pt) !== key(deduped.at(-1))) deduped.push(pt);
+      else changed = true;
+    }
+    pts = deduped;
+    if (pts.length >= 3) {
+      const merged = [pts[0]];
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        if (collinear(merged.at(-1), pts[i], pts[i + 1]) && !preserveKeys.has(key(pts[i]))) {
+          changed = true;
+          continue;
+        }
+        merged.push(pts[i]);
+      }
+      merged.push(pts.at(-1));
+      pts = merged;
+    }
+  }
+  return pts;
+}
+
+export function compactPath(rawPath, { minSegment = MIN_SEGMENT_LENGTH, preserve = null } = {}) {
+  if (!Array.isArray(rawPath) || !rawPath.length) return [];
+  const preserveKeys = new Set();
+  if (preserve) for (const pt of preserve) if (pt) preserveKeys.add(key(pt));
+  let pts = cleanOrthogonalPoints(rawPath, preserveKeys);
+  if (pts.length <= 1) return pts;
+
+  for (let pass = 0; pass < 16; pass += 1) {
+    if (pts.length === 2 && segLength(pts[0], pts[1]) < minSegment) {
+      return [pts[1]];
+    }
+    let fixed = false;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const len = segLength(a, b);
+      if (len >= minSegment) continue;
+      const horiz = a.y === b.y;
+
+      // Option A: shift p[i-1] and p[i] onto b's coordinate so a->b collapses into p[i-2]->p[i-1].
+      if (
+        i >= 2 &&
+        !preserveKeys.has(key(pts[i - 1])) &&
+        !preserveKeys.has(key(a))
+      ) {
+        const candidatePrev = horiz ? { x: b.x, y: pts[i - 1].y } : { x: pts[i - 1].x, y: b.y };
+        if (segLength(pts[i - 2], candidatePrev) >= minSegment) {
+          pts[i - 1] = candidatePrev;
+          pts[i] = { ...b };
+          fixed = true;
+          break;
+        }
+      }
+
+      // Option B: shift p[i+1] and p[i+2] onto a's coordinate so a->b collapses into p[i+2]->p[i+3].
+      if (
+        i + 3 < pts.length &&
+        !preserveKeys.has(key(b)) &&
+        !preserveKeys.has(key(pts[i + 2]))
+      ) {
+        const candidateNext = horiz ? { x: a.x, y: pts[i + 2].y } : { x: pts[i + 2].x, y: a.y };
+        if (segLength(candidateNext, pts[i + 3]) >= minSegment) {
+          pts[i + 1] = { ...a };
+          pts[i + 2] = candidateNext;
+          fixed = true;
+          break;
+        }
+      }
+
+      // Option C: 3-point L or leading micro-offset against a preserved doorway waypoint.
+      if (i === 0 && pts.length >= 3 && segLength(b, pts[2]) >= minSegment && !preserveKeys.has(key(a))) {
+        pts = pts.slice(1);
+        fixed = true;
+        break;
+      }
+      if (pts.length === 3) {
+        if (i === 1 && segLength(pts[0], a) >= minSegment && !preserveKeys.has(key(a))) {
+          const snappedStart = horiz ? { x: b.x, y: pts[0].y } : { x: pts[0].x, y: b.y };
+          pts = [snappedStart, b];
+          fixed = true;
+          break;
+        }
+      }
+    }
+    pts = cleanOrthogonalPoints(pts, preserveKeys);
+    if (!fixed) break;
+  }
+  return pts;
+}
+
+function doorwayPoints(graph) {
+  const out = [];
+  for (const [name, node] of Object.entries(graph?.nodes || {})) {
+    if (name.startsWith("door_")) out.push(node);
+  }
+  return out;
+}
+
 export function routeToPoint(graph, fromPoint, fromNode, toNode, toPoint) {
   if (!graph?.nodes?.[fromNode] || !graph?.nodes?.[toNode]) return null;
   const start = point(fromPoint.x, fromPoint.y);
   const end = point(toPoint.x, toPoint.y);
+  const preserve = doorwayPoints(graph);
   if (fromNode === toNode) {
     const path = [start];
     appendOrthogonal(path, end, true);
-    return path;
+    return compactPath(path, { minSegment: MIN_SEGMENT_LENGTH, preserve });
   }
   const core = shortestPath(graph, fromNode, toNode);
   if (!core?.length) return null;
@@ -200,7 +371,7 @@ export function routeToPoint(graph, fromPoint, fromNode, toNode, toPoint) {
   appendOrthogonal(path, core[0], true);
   for (let index = 1; index < core.length; index += 1) appendOrthogonal(path, core[index], false);
   appendOrthogonal(path, end, false);
-  return path;
+  return compactPath(path, { minSegment: MIN_SEGMENT_LENGTH, preserve });
 }
 
 export function routeNodes(graph, path) {
@@ -218,16 +389,6 @@ export function intersectsRect(path, rect) {
   });
 }
 
-export function travelPlan(path, speed = WALK_SPEED) {
-  const safeSpeed = Math.max(WALK_SPEED_MIN, Math.min(WALK_SPEED_MAX, speed));
-  const segments = (path || []).slice(1).map((node, index) => {
-    const from = path[index];
-    const length = Math.abs(node.x - from.x) + Math.abs(node.y - from.y);
-    return { from, to: node, length, duration: Math.max(180, Math.round(length / safeSpeed * 1000)) };
-  }).filter((segment) => segment.length > 0);
-  return { speed: safeSpeed, fps: WALK_FPS, segments, duration: segments.reduce((sum, segment) => sum + segment.duration, 0) };
-}
-
 export function facingForDelta(dx, previousFacing = 1) {
   const fallback = previousFacing === -1 ? -1 : 1;
   if (dx > 0.5) return -1;
@@ -236,20 +397,41 @@ export function facingForDelta(dx, previousFacing = 1) {
 }
 
 export function walkDirectionFor(dx = 0, dy = 0, previousFacing = 1) {
+  const prev = previousFacing === -1 ? -1 : 1;
   const adx = Math.abs(dx);
   const ady = Math.abs(dy);
-  if (ady > adx && dy < -0.5) return { state: "walk_up", facing: 1 };
-  if (ady > adx && dy > 0.5) return { state: "walk_down", facing: 1 };
+  if (ady > adx && dy < -0.5) return { state: "walk_up", facing: prev };
+  if (ady > adx && dy > 0.5) return { state: "walk_down", facing: prev };
   if (adx >= ady && dx < -0.5) return { state: "walk", facing: 1 };
   if (adx >= ady && dx > 0.5) return { state: "walk", facing: -1 };
-  return { state: "walk", facing: previousFacing === -1 ? -1 : 1 };
+  return { state: "walk", facing: prev };
+}
+
+export function travelPlan(path, speed = WALK_SPEED, initialFacing = 1) {
+  const safeSpeed = Math.max(WALK_SPEED_MIN, Math.min(WALK_SPEED_MAX, speed));
+  let carryFacing = initialFacing === -1 ? -1 : 1;
+  const segments = (path || []).slice(1).map((node, index) => {
+    const from = path[index];
+    const dx = node.x - from.x;
+    const length = Math.abs(dx) + Math.abs(node.y - from.y);
+    if (length <= 0) return null;
+    carryFacing = facingForDelta(dx, carryFacing);
+    return {
+      from,
+      to: node,
+      length,
+      duration: Math.max(MIN_SEGMENT_DURATION_MS, Math.round(length / safeSpeed * 1000)),
+      facing: carryFacing,
+    };
+  }).filter(Boolean);
+  return { speed: safeSpeed, fps: WALK_FPS, segments, duration: segments.reduce((sum, segment) => sum + segment.duration, 0) };
 }
 
 function directionFor(segment) {
   const dx = segment.to.x - segment.from.x;
   const dy = segment.to.y - segment.from.y;
   const length = Math.hypot(dx, dy);
-  return { dx, dy, dir: length ? { x: dx / length, y: dy / length } : { x: 0, y: 0 } };
+  return { dx, dy, dir: length ? { x: dx / length, y: dy / length } : { x: 0, y: 0 }, facing: segment.facing };
 }
 
 export function positionAt(plan, elapsed) {
@@ -259,8 +441,8 @@ export function positionAt(plan, elapsed) {
     if (remaining <= segment.duration) {
       const linear = Math.max(0, Math.min(1, remaining / segment.duration));
       const eased = linear * linear * (3 - 2 * linear);
-      const { dx, dy, dir } = directionFor(segment);
-      return { ...point(segment.from.x + dx * eased, segment.from.y + dy * eased), dx, dy, dir };
+      const { dx, dy, dir, facing } = directionFor(segment);
+      return { ...point(segment.from.x + dx * eased, segment.from.y + dy * eased), dx, dy, dir, facing };
     }
     remaining -= segment.duration;
   }

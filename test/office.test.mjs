@@ -9,14 +9,24 @@ import {
   parseAskFromEvents,
 } from "../worker/orca-data.mjs";
 import { buildDecisionArgs, createOwnerStore, mergeRefreshSnapshot, OWNER_STORAGE_KEY } from "../worker/main.mjs";
-import { createOfficeLayout, DESK_GRID_CONFIG, EXTRA_ROOM_MIN_BUILDING_H, LEFT_ROOM_MINS, roomSlotPoint } from "../panel/layout.js";
+import {
+  BUILDING_SHELL_CONFIG,
+  createOfficeLayout,
+  DESK_GRID_CONFIG,
+  EXTRA_ROOM_MIN_BUILDING_H,
+  LEFT_ROOM_MINS,
+  roomSlotPoint,
+} from "../panel/layout.js";
 import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import {
+  compactPath,
   doorwayGraph,
   facingForDelta,
   hitsSolidWall,
   intersectsRect,
   isOrthogonalPath,
+  MIN_SEGMENT_DURATION_MS,
+  MIN_SEGMENT_LENGTH,
   positionAt,
   routeNodes,
   routeToPoint,
@@ -33,6 +43,7 @@ import { contrastRatio, parseCssRgb, readThemeFromCss, rgbFromCss, subscribeThem
 import { readFileSync } from "node:fs";
 import {
   ANIMATION_FPS,
+  ARCHITECTURE_RENDER_CONFIG,
   assignBotStations,
   CHAIR_ICON_FACTORS,
   chairIconPosition,
@@ -40,6 +51,7 @@ import {
   decisionWaitFacing,
   DEFAULT_SCARVES,
   DESK_SEAT_RENDER,
+  destinationFacing,
   hitTargets,
   isActivelyWalking,
   isBoss,
@@ -138,7 +150,7 @@ test("walking plan uses calm 55 px/s speed, 4.2-4.5 walk FPS, tiny-turn floor, a
   assert.equal(plan.speed, 55);
   assert.equal(plan.fps, WALK_FPS);
   assert.equal(plan.segments[0].duration, Math.round(100 / 55 * 1000));
-  assert.equal(plan.segments[1].duration, 180);
+  assert.equal(plan.segments[1].duration, Math.max(MIN_SEGMENT_DURATION_MS, Math.round(4 / 55 * 1000)));
 
   assert.equal(travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }], 10).speed, WALK_SPEED_MIN);
   assert.equal(travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }], 999).speed, WALK_SPEED_MAX);
@@ -603,11 +615,11 @@ test("wide hallway spine routes top-row desks straight up to decision without de
   }
 });
 
-test("four-direction walk selection picks walk_up, walk_down, and left/right walk without stale vertical inference", () => {
+test("four-direction walk selection picks walk_up, walk_down, and left/right walk while preserving vertical facing", () => {
   assert.deepEqual(walkDirectionFor(0, -40, 1), { state: "walk_up", facing: 1 });
-  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk_up", facing: 1 });
-  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk_down", facing: 1 });
-  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk_down", facing: 1 });
+  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk_up", facing: -1 });
+  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk_down", facing: -1 });
+  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk_down", facing: -1 });
   assert.deepEqual(walkDirectionFor(-40, 0, -1), { state: "walk", facing: 1 });
   assert.deepEqual(walkDirectionFor(-20, 20, -1), { state: "walk", facing: 1 });
   assert.deepEqual(walkDirectionFor(40, 0, 1), { state: "walk", facing: -1 });
@@ -635,7 +647,7 @@ test("four-direction walk selection picks walk_up, walk_down, and left/right wal
   stepActor(actor, tDown);
   const pDown = resolveActorPose({ actor, zone: "desk", walking: true, now: tDown });
   assert.equal(pDown.state, "walk_down");
-  assert.equal(pDown.facing, 1);
+  assert.equal(pDown.facing, -1);
 
   const tLeft = 100 + segRight.duration + segDown.duration + segLeft.duration * 0.5;
   stepActor(actor, tLeft);
@@ -1043,4 +1055,204 @@ test("decision, smoking, and washroom slots stay inside safe geometry and routes
       }
     }
   }
+});
+
+test("outer building shell uses shared rounded inset/radii, rounded floor clips, and collision-free open-office decor", () => {
+  assert.deepEqual(ARCHITECTURE_RENDER_CONFIG, BUILDING_SHELL_CONFIG);
+  assert.ok(BUILDING_SHELL_CONFIG.outerInset >= 6 && BUILDING_SHELL_CONFIG.outerInset <= 8);
+  assert.ok(BUILDING_SHELL_CONFIG.outerRadius >= 12 && BUILDING_SHELL_CONFIG.roomRadius >= 6);
+
+  const rendererSrc = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
+  assert.match(rendererSrc, /function floor\([^)]*\)\s*\{[^}]*rr\(ctx,\s*room\.x,\s*room\.y,\s*room\.w,\s*room\.h,\s*radius\);[^}]*ctx\.clip\(\);/s);
+
+  const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  for (const [width, botCount, vh] of [[700, 6, 820], [1040, 6, 903], [1040, 8, 960], [1040, 12, 1080], [360, 6, 0]]) {
+    const layout = createOfficeLayout(width, botCount, vh);
+    const { shell, rooms, desks, rowAisles, fixtures } = layout;
+    assert.ok(shell.x >= 0 && shell.y >= 0 && shell.x + shell.w <= width && shell.y + shell.h <= layout.height);
+    for (const room of Object.values(rooms).filter(Boolean)) {
+      assert.ok(room.x >= shell.x + shell.inset && room.y >= shell.y + shell.inset);
+      assert.ok(room.x + room.w <= shell.x + shell.w - shell.inset);
+      assert.ok(room.y + room.h <= shell.y + shell.h - shell.inset);
+    }
+
+    const decorList = fixtures.office.decor;
+    assert.ok(decorList.length >= 2 && decorList.length <= 4, `unexpected decor count ${decorList.length} at ${width}x${botCount}`);
+    for (const item of decorList) {
+      assert.ok(item.x >= rooms.office.x + 8 && item.x + item.w <= rooms.office.x + rooms.office.w - 8);
+      assert.ok(item.y >= rooms.office.y + 36 && item.y + item.h <= rooms.office.y + rooms.office.h - 8);
+      for (const desk of desks) {
+        assert.equal(overlap(item, desk.safetyRect), false, `decor ${item.kind} overlaps ${desk.id}`);
+        const egressLeg = { x: Math.round(desk.x) - 6, y: Math.round(desk.y), w: 12, h: Math.max(8, desk.aisleY - Math.round(desk.y)) };
+        assert.equal(overlap(item, egressLeg), false, `decor ${item.kind} blocks ${desk.id} egress leg`);
+      }
+      for (const aisle of rowAisles) {
+        const aisleBand = { x: rooms.office.x, y: aisle.y - 6, w: rooms.office.w - (layout.mode === "wide" ? 36 : 16), h: 12 };
+        if (layout.mode === "wide") assert.equal(overlap(item, aisleBand), false, `decor ${item.kind} touches row aisle`);
+      }
+      if (layout.mode === "narrow") {
+        assert.equal(overlap(item, { x: layout.hall.x - 12, y: rooms.office.y, w: 24, h: rooms.office.h }), false);
+      }
+    }
+  }
+});
+
+test("every desk routes to all rooms without hitting walls, other workstations, office decor, or room furnishings", () => {
+  const destSpecs = [
+    ["decision", "decision_hub", 0],
+    ["decision", "decision_hub", 1],
+    ["coffee", "coffee", 0],
+    ["coffee", "coffee", 1],
+    ["sofa", "lounge_hub", 0],
+    ["sofa", "lounge_hub", 1],
+    ["treadmill", "treadmill", 0],
+    ["smoking", "smoking_hub", 0],
+    ["smoking", "smoking_hub", 1],
+    ["washroom", "restroom_hub", 0],
+  ];
+
+  for (const [width, botCount, vh] of [[700, 6, 820], [1040, 6, 903], [1040, 8, 960], [1040, 12, 1080], [360, 6, 0], [480, 7, 900]]) {
+    const layout = createOfficeLayout(width, botCount, vh);
+    const graph = doorwayGraph(layout);
+    const activeDests = layout.rooms.extra ? [...destSpecs, ["extra", "extra_hub", 0]] : destSpecs;
+    const allObstacles = [
+      ...graph.officeObstacles,
+      ...graph.decisionObstacles,
+      ...graph.loungeObstacles,
+      ...graph.smokingObstacles,
+      ...graph.washroomObstacles,
+    ];
+
+    for (const desk of layout.desks) {
+      for (const [zone, hub, slotIndex] of activeDests) {
+        const slot = roomSlotPoint(layout, zone, slotIndex);
+        for (const [fromPt, fromNode, toNode, toPt, label] of [
+          [desk, desk.id, hub, slot, `${width}px ${desk.id} -> ${zone}:${slotIndex}`],
+          [slot, hub, desk.id, desk, `${width}px ${zone}:${slotIndex} -> ${desk.id}`],
+        ]) {
+          const path = routeToPoint(graph, fromPt, fromNode, toNode, toPt);
+          assert.ok(path && path.length >= 2, `${label} missing`);
+          assert.ok(isOrthogonalPath(path), `${label} non-orthogonal`);
+          assert.equal(hitsSolidWall(graph, path), false, `${label} hits solid wall`);
+          if (zone !== "washroom") assert.equal(intersectsRect(path, layout.rooms.restroom), false, `${label} enters restroom`);
+
+          for (let i = 1; i < path.length; i += 1) {
+            const segLen = Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y);
+            assert.ok(segLen >= MIN_SEGMENT_LENGTH, `${label} has micro segment ${segLen}px`);
+            const isHorizontal = path[i].y === path[i - 1].y;
+            if (isHorizontal) {
+              assert.equal(
+                intersectsRect([path[i - 1], path[i]], desk.safetyRect),
+                false,
+                `${label} crosses own safetyRect horizontally`,
+              );
+            }
+          }
+
+          for (const other of layout.desks) {
+            if (other.id === desk.id) continue;
+            assert.equal(intersectsRect(path, other.safetyRect), false, `${label} crosses ${other.id} safetyRect`);
+          }
+          for (const obs of allObstacles) {
+            assert.equal(intersectsRect(path, obs), false, `${label} crosses obstacle ${obs.kind}`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("decision door uses front-of-desk visitor channel and office row aisles sit cleanly between workstation rows", () => {
+  for (const [width, botCount, vh] of [[700, 6, 820], [1040, 6, 903], [1040, 12, 1080], [360, 6, 0]]) {
+    const layout = createOfficeLayout(width, botCount, vh);
+    const graph = doorwayGraph(layout);
+    const dec = layout.fixtures.decision;
+    assert.ok(dec.channelY > dec.bossDesk.y + dec.bossDesk.h, `${width}px channel not below boss desk`);
+    assert.ok(dec.channelY < dec.visitorChairs[0].y - 9, `${width}px channel overlaps visitor seats`);
+    assert.equal(graph.nodes.decision_hub.y, dec.channelY);
+    if (layout.mode === "wide") {
+      assert.equal(graph.nodes.door_decision.y, dec.channelY);
+      assert.equal(graph.nodes.hall_top.y, dec.channelY);
+    }
+
+    for (const desk of layout.desks) {
+      assert.ok(desk.aisleY > desk.safetyRect.y + desk.safetyRect.h, `${desk.id} aisle overlaps chair wheels`);
+      const nextRowDesk = layout.desks.find((other) => other.row === desk.row + 1);
+      if (nextRowDesk) {
+        assert.ok(desk.aisleY < nextRowDesk.safetyRect.y, `${desk.id} aisle overlaps next row name label`);
+      }
+      if (layout.mode === "narrow" && desk.row === layout.rowAisles.at(-1).row) {
+        const toLounge = shortestPath(graph, desk.id, "lounge_hub");
+        assert.ok(!routeNodes(graph, toLounge).includes("studio_center_aisle"), "narrow bottom desk should descend directly to lounge");
+      }
+    }
+  }
+});
+
+test("compactPath removes duplicate/collinear/tiny points while preserving doorways and travelPlan uses real short-segment timing", () => {
+  const doorPoint = { x: 350, y: 164 };
+  const compacted = compactPath(
+    [
+      { x: 400, y: 162 },
+      { x: 400, y: 162 },
+      { x: 400, y: 164 },
+      { x: 380, y: 164 },
+      doorPoint,
+      { x: 300, y: 164 },
+      { x: 300, y: 220 },
+    ],
+    { minSegment: MIN_SEGMENT_LENGTH, preserve: [doorPoint] },
+  );
+  assert.ok(isOrthogonalPath(compacted));
+  assert.ok(compacted.some((pt) => pt.x === doorPoint.x && pt.y === doorPoint.y), "doorway waypoint must be preserved");
+  for (let i = 1; i < compacted.length; i += 1) {
+    const len = Math.abs(compacted[i].x - compacted[i - 1].x) + Math.abs(compacted[i].y - compacted[i - 1].y);
+    assert.ok(len >= MIN_SEGMENT_LENGTH, `compacted segment ${len}px < ${MIN_SEGMENT_LENGTH}px`);
+  }
+
+  const shortTurn = travelPlan([{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 1 }], 55);
+  assert.equal(shortTurn.segments[0].duration, Math.round(4 / 55 * 1000));
+  assert.equal(shortTurn.segments[1].duration, MIN_SEGMENT_DURATION_MS);
+  assert.ok(shortTurn.segments[0].duration < 180 && shortTurn.segments[1].duration < 180);
+});
+
+test("horizontal-to-vertical turns preserve facing seamlessly and arrival facing matches amenity context", () => {
+  const path = [
+    { x: 0, y: 0 },
+    { x: 60, y: 0 },
+    { x: 60, y: -50 },
+    { x: 10, y: -50 },
+    { x: 10, y: 40 },
+    { x: 70, y: 40 },
+  ];
+  const plan = travelPlan(path, WALK_SPEED, 1);
+  const [rightSeg, upSeg, leftSeg, downSeg, rightAgainSeg] = plan.segments;
+  assert.equal(rightSeg.facing, -1);
+  assert.equal(upSeg.facing, -1);
+  assert.equal(leftSeg.facing, 1);
+  assert.equal(downSeg.facing, 1);
+  assert.equal(rightAgainSeg.facing, -1);
+
+  const actor = { x: 0, y: 0, facing: 1, plan, beganAt: 100, target: "coffee", zone: "coffee" };
+  const tUp = 100 + rightSeg.duration + upSeg.duration * 0.5;
+  stepActor(actor, tUp);
+  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tUp }).state, "walk_up");
+  assert.equal(resolveActorPose({ actor, walking: true, now: tUp }).facing, -1);
+
+  const tDown = 100 + rightSeg.duration + upSeg.duration + leftSeg.duration + downSeg.duration * 0.5;
+  stepActor(actor, tDown);
+  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tDown }).state, "walk_down");
+  assert.equal(resolveActorPose({ actor, walking: true, now: tDown }).facing, 1);
+
+  const layout = createOfficeLayout(1040, 6, 903);
+  const ownerCenterX = layout.fixtures.decision.centerX;
+  assert.equal(destinationFacing({ zone: "decision", slot: layout.slots.decision[0], ownerCenterX }), -1);
+  assert.equal(destinationFacing({ zone: "decision", slot: layout.slots.decision[1], ownerCenterX }), 1);
+  assert.equal(destinationFacing({ zone: "coffee", slot: layout.slots.coffee[0] }), -1);
+  assert.equal(destinationFacing({ zone: "coffee", slot: layout.slots.coffee[1] }), 1);
+  assert.equal(destinationFacing({ zone: "sofa", slot: layout.slots.sofa[0] }), -1);
+  assert.equal(destinationFacing({ zone: "sofa", slot: layout.slots.sofa[1] }), 1);
+  assert.equal(destinationFacing({ zone: "smoking", slot: layout.slots.smoking[0] }), -1);
+  assert.equal(destinationFacing({ zone: "smoking", slot: layout.slots.smoking[1] }), 1);
+  assert.equal(resolveActorPose({ bot: { state: "working" }, zone: "desk", seated: true }).facing, 1);
 });

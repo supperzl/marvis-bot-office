@@ -1,10 +1,12 @@
-import { createOfficeLayout, roomSlotPoint } from "./layout.js";
+import { BUILDING_SHELL_CONFIG, createOfficeLayout, roomSlotPoint } from "./layout.js";
 import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, walkDirectionFor } from "./pathfinding.js";
 import { readTheme, subscribeThemeChanges } from "./theme.js";
 import { SpriteAtlas } from "./sprites.js";
 import { drawOwner } from "./owner-presets.js";
 import { agentIcons } from "./agent-icons.js";
 import { strings } from "./i18n.js";
+
+export const ARCHITECTURE_RENDER_CONFIG = BUILDING_SHELL_CONFIG;
 
 const ZONE_DEST = { decision: "decision_hub", coffee: "coffee", smoking: "smoking_hub", sofa: "lounge_hub", treadmill: "treadmill", washroom: "restroom_hub", nap: null, desk: null, standby: null };
 const ACTOR_BOX = { w: 84, h: 96 };
@@ -142,13 +144,36 @@ function roomLabel(ctx, room, title, sub, colors, urgent = false) {
   ctx.restore();
 }
 
-function floor(ctx, room, fill, colors, pattern = "planks") {
+function floor(ctx, room, fill, colors, pattern = "planks", radius = BUILDING_SHELL_CONFIG.roomRadius) {
   if (!room) return;
-  ctx.save(); ctx.fillStyle = fill; ctx.fillRect(room.x, room.y, room.w, room.h); ctx.beginPath(); ctx.rect(room.x, room.y, room.w, room.h); ctx.clip();
-  ctx.strokeStyle = colors.line; ctx.lineWidth = 1; const step = pattern === "tile" ? 22 : 24;
-  if (pattern !== "planks") for (let x = room.x + step; x < room.x + room.w; x += step) { ctx.beginPath(); ctx.moveTo(x, room.y); ctx.lineTo(x, room.y + room.h); ctx.stroke(); }
-  for (let y = room.y + step; y < room.y + room.h; y += step) { ctx.beginPath(); ctx.moveTo(room.x, y); ctx.lineTo(room.x + room.w, y); ctx.stroke(); }
-  const shade = ctx.createLinearGradient(0, room.y, 0, room.y + 18); shade.addColorStop(0, "rgba(15,23,42,.11)"); shade.addColorStop(1, "rgba(15,23,42,0)"); ctx.fillStyle = shade; ctx.fillRect(room.x, room.y, room.w, 18); ctx.restore();
+  ctx.save();
+  rr(ctx, room.x, room.y, room.w, room.h, radius);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.clip();
+  ctx.strokeStyle = colors.line;
+  ctx.lineWidth = 1;
+  const step = pattern === "tile" ? 22 : 24;
+  if (pattern !== "planks") {
+    for (let x = room.x + step; x < room.x + room.w; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, room.y);
+      ctx.lineTo(x, room.y + room.h);
+      ctx.stroke();
+    }
+  }
+  for (let y = room.y + step; y < room.y + room.h; y += step) {
+    ctx.beginPath();
+    ctx.moveTo(room.x, y);
+    ctx.lineTo(room.x + room.w, y);
+    ctx.stroke();
+  }
+  const shade = ctx.createLinearGradient(0, room.y, 0, room.y + 18);
+  shade.addColorStop(0, "rgba(15,23,42,.11)");
+  shade.addColorStop(1, "rgba(15,23,42,0)");
+  ctx.fillStyle = shade;
+  ctx.fillRect(room.x, room.y, room.w, 18);
+  ctx.restore();
 }
 
 function drawDoor(ctx, x, y, orientation, colors) {
@@ -161,9 +186,40 @@ function drawDoorways(ctx, graph, colors) {
 }
 
 function drawArchitecture(ctx, layout, graph, colors, copy) {
-  const rooms = Object.values(layout.rooms).filter(Boolean); const left = Math.min(...rooms.map((room) => room.x)); const top = Math.min(...rooms.map((room) => room.y)); const right = Math.max(...rooms.map((room) => room.x + room.w)); const bottom = Math.max(...rooms.map((room) => room.y + room.h));
-  ctx.save(); ctx.fillStyle = colors.shadow; ctx.globalAlpha = .52; rr(ctx, left + 3, top + 5, right - left, bottom - top, 12); ctx.fill(); ctx.globalAlpha = 1; rr(ctx, left, top, right - left, bottom - top, 10); ctx.fillStyle = colors.wall; ctx.fill(); ctx.strokeStyle = colors.wallTop; ctx.lineWidth = 1.2; ctx.stroke(); ctx.restore();
-  floor(ctx, layout.rooms.decision, colors.decision, colors, "planks"); floor(ctx, layout.rooms.office, colors.studio, colors, "planks"); floor(ctx, layout.rooms.lounge, colors.pantry, colors, "tile"); floor(ctx, layout.rooms.smoking, colors.smoking, colors, "tile"); floor(ctx, layout.rooms.restroom, colors.restroom, colors, "tile"); if (layout.rooms.extra) floor(ctx, layout.rooms.extra, colors.extra, colors, "planks");
+  const shell = layout.shell || {
+    x: 9,
+    y: 9,
+    w: layout.width - 18,
+    h: layout.height - 18,
+    outerRadius: BUILDING_SHELL_CONFIG.outerRadius,
+    roomRadius: BUILDING_SHELL_CONFIG.roomRadius,
+  };
+  ctx.save();
+  ctx.fillStyle = colors.shadow;
+  ctx.globalAlpha = .48;
+  rr(ctx, shell.x + 2, shell.y + 4, shell.w, shell.h, shell.outerRadius);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  rr(ctx, shell.x, shell.y, shell.w, shell.h, shell.outerRadius);
+  ctx.fillStyle = colors.wall;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.globalAlpha = .35;
+  rr(ctx, shell.x + 1, shell.y + 1, shell.w - 2, shell.h - 2, Math.max(4, shell.outerRadius - 1));
+  ctx.strokeStyle = colors.wallTop;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+
+  const rRad = shell.roomRadius;
+  floor(ctx, layout.rooms.decision, colors.decision, colors, "planks", rRad);
+  floor(ctx, layout.rooms.office, colors.studio, colors, "planks", rRad);
+  floor(ctx, layout.rooms.lounge, colors.pantry, colors, "tile", rRad);
+  floor(ctx, layout.rooms.smoking, colors.smoking, colors, "tile", rRad);
+  floor(ctx, layout.rooms.restroom, colors.restroom, colors, "tile", rRad);
+  if (layout.rooms.extra) floor(ctx, layout.rooms.extra, colors.extra, colors, "planks", rRad);
   const rug = layout.rooms.decision; ctx.save(); rr(ctx, rug.x + 19, rug.y + 43, rug.w - 38, rug.h - 56, 12); ctx.fillStyle = colors.rug; ctx.fill(); ctx.strokeStyle = colors.rugBorder; ctx.stroke(); ctx.restore();
   drawDoorways(ctx, graph, colors);
   roomLabel(ctx, layout.rooms.decision, `● ${copy.decision}`, "OWNER", colors, true); roomLabel(ctx, layout.rooms.office, copy.office, `${layout.desks.length} BOTS`, colors); roomLabel(ctx, layout.rooms.lounge, copy.lounge, "PANTRY · GYM", colors); roomLabel(ctx, layout.rooms.smoking, copy.smoking, "AIR", colors); roomLabel(ctx, layout.rooms.restroom, copy.washroom, "", colors); if (layout.rooms.extra) roomLabel(ctx, layout.rooms.extra, copy.extra, "MEET · NAP", colors);
@@ -392,29 +448,28 @@ function drawDecision(ctx, atlas, layout, colors, theme, ownerMode, ownerImage, 
   }
 
   // Optional balanced tea sideboard in safe lower-left corner clear of rug & door
-  if (room.w >= 280 && room.h >= 214) {
-    const sx = room.x + 14;
-    const sy = room.y + room.h - 46;
+  if (fix.sideboard) {
+    const { x: sx, y: sy, w: sw, h: sh } = fix.sideboard;
     ctx.save();
-    rr(ctx, sx, sy + 2, 22, 28, 4);
+    rr(ctx, sx, sy + 2, sw, sh, 4);
     ctx.fillStyle = colors.shadow;
     ctx.fill();
-    rr(ctx, sx, sy, 22, 28, 4);
+    rr(ctx, sx, sy, sw, sh, 4);
     ctx.fillStyle = colors.wood;
     ctx.fill();
     ctx.strokeStyle = colors.woodDark;
     ctx.lineWidth = .9;
     ctx.stroke();
-    rr(ctx, sx + 3, sy + 4, 16, 20, 2.5);
+    rr(ctx, sx + 3, sy + 4, sw - 6, sh - 8, 2.5);
     ctx.fillStyle = colors.marble;
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(sx + 11, sy + 11, 3.6, 0, Math.PI * 2);
+    ctx.arc(sx + sw / 2, sy + 11, 3.6, 0, Math.PI * 2);
     ctx.fillStyle = colors.metalDark;
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(sx + 8, sy + 19, 1.8, 0, Math.PI * 2);
-    ctx.arc(sx + 14, sy + 19, 1.8, 0, Math.PI * 2);
+    ctx.arc(sx + sw / 2 - 3, sy + 19, 1.8, 0, Math.PI * 2);
+    ctx.arc(sx + sw / 2 + 3, sy + 19, 1.8, 0, Math.PI * 2);
     ctx.fillStyle = colors.ceramic;
     ctx.fill();
     ctx.restore();
@@ -432,21 +487,126 @@ function appliance(ctx, x, y, w, h, kind, colors, theme) {
 }
 
 function drawPantry(ctx, atlas, layout, colors, theme, now) {
-  const room = layout.rooms.lounge; const narrow = layout.mode === "narrow"; const barScale = narrow ? .49 : .58; const treadmillScale = narrow ? .47 : .56; const bar = propFrame(atlas, "water_bar", barScale); const treadmill = propFrame(atlas, "treadmill", treadmillScale); const barX = room.x + 16; const barY = room.y + 42; const treadmillX = room.x + room.w - treadmill.w - 20; const treadmillY = room.y + room.h - treadmill.h - 22;
-  ctx.save(); rr(ctx, treadmillX - 12, treadmillY - 11, treadmill.w + 24, treadmill.h + 18, 10); ctx.fillStyle = colors.gym; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.restore(); drawProp(ctx, atlas, "water_bar", barX, barY, barScale); drawProp(ctx, atlas, "treadmill", treadmillX, treadmillY, treadmillScale);
-  const stool = (x, y) => { ctx.save(); ctx.beginPath(); ctx.ellipse(x, y + 6, 9, 4, 0, 0, Math.PI * 2); ctx.fillStyle = "rgba(15,23,42,.12)"; ctx.fill(); ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fillStyle = theme.dark ? "#5c4b3b" : "#e6d3bd"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.restore(); };
-  if (!narrow) { stool(barX + bar.w * .32, barY + bar.h + 9); stool(barX + bar.w * .76, barY + bar.h + 9); }
-  const rightX = narrow ? room.x + room.w - 102 : room.x + room.w - 125; appliance(ctx, rightX, room.y + 39, 25, 45, "water", colors, theme); appliance(ctx, rightX + 30, room.y + 35, 40, 53, "cooler", colors, theme); if (!narrow) appliance(ctx, rightX + 75, room.y + 35, 37, 53, "fridge", colors, theme);
-  if (!narrow) { const sx = room.x + 18; const sy = room.y + room.h - 65; rr(ctx, sx - 3, sy + 6, 90, 48, 10); ctx.fillStyle = "rgba(15,23,42,.1)"; ctx.fill(); rr(ctx, sx, sy, 90, 45, 10); ctx.fillStyle = theme.dark ? "#2a3342" : "#e3e8ee"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); rr(ctx, sx + 9, sy + 12, 17, 12, 4); ctx.fillStyle = "#e59866"; ctx.fill(); rr(ctx, sx + 62, sy + 12, 17, 12, 4); ctx.fillStyle = "#7fb3d5"; ctx.fill(); const tx = sx + 117; const ty = sy + 28; ctx.beginPath(); ctx.arc(tx, ty, 17, 0, Math.PI * 2); ctx.fillStyle = "#eddcc8"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); ctx.fillStyle = "#ef4444"; ctx.beginPath(); ctx.arc(tx - 5, ty - 3, 2.6, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = "#f59e0b"; ctx.beginPath(); ctx.arc(tx, ty - 5, 2.4, 0, Math.PI * 2); ctx.fill(); drawPottedPlant(ctx, room.x + 30, room.y + room.h - 82, colors, .8); }
-  const rackX = treadmillX - 16; const rackY = treadmillY + 15; ctx.save(); rr(ctx, rackX - 9, rackY - 18, 18, 31, 4); ctx.fillStyle = theme.dark ? "#1e2430" : "#e5e7eb"; ctx.fill(); ctx.strokeStyle = colors.border; ctx.stroke(); for (let index = 0; index < 3; index += 1) { const y = rackY - 11 + index * 9; ctx.fillStyle = "#475569"; ctx.fillRect(rackX - 5, y, 10, 2); ctx.fillStyle = "#334155"; rr(ctx, rackX - 8, y - 2, 3, 6, 1); ctx.fill(); rr(ctx, rackX + 5, y - 2, 3, 6, 1); ctx.fill(); } ctx.beginPath(); ctx.arc(rackX, rackY + 28, 11, 0, Math.PI * 2); ctx.fillStyle = "#3b82f6"; ctx.fill(); ctx.restore();
-  for (let index = 0; index < 2; index += 1) { const phase = (now / 1000 * .9 + index * .48) % 1; ctx.save(); ctx.strokeStyle = `rgba(120,113,108,${.35 * (1 - phase)})`; ctx.beginPath(); ctx.moveTo(barX + bar.w * .76 + index * 5, barY + 17 - phase * 9); ctx.quadraticCurveTo(barX + bar.w * .78 + index * 5, barY + 10 - phase * 9, barX + bar.w * .74 + index * 5, barY + 6 - phase * 9); ctx.stroke(); ctx.restore(); }
+  const f = layout.fixtures.lounge;
+  const narrow = layout.mode === "narrow";
+  const barScale = f.barScale;
+  const treadmillScale = f.treadmillScale;
+  const bar = f.bar;
+  const treadmill = f.treadmill;
+
+  ctx.save();
+  rr(ctx, treadmill.x - 10, treadmill.y - 9, treadmill.w + 20, treadmill.h + 15, 10);
+  ctx.fillStyle = colors.gym;
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.stroke();
+  ctx.restore();
+  drawProp(ctx, atlas, "water_bar", bar.x, bar.y, barScale);
+  drawProp(ctx, atlas, "treadmill", treadmill.x, treadmill.y, treadmillScale);
+
+  const stool = (x, y) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(x, y + 6, 9, 4, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(15,23,42,.12)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, 8, 0, Math.PI * 2);
+    ctx.fillStyle = theme.dark ? "#5c4b3b" : "#e6d3bd";
+    ctx.fill();
+    ctx.strokeStyle = colors.border;
+    ctx.stroke();
+    ctx.restore();
+  };
+  if (!narrow) {
+    stool(bar.x + bar.w * .30, f.barStoolsY);
+    stool(bar.x + bar.w * .74, f.barStoolsY);
+  }
+  const appX = f.appliances.x;
+  const appY = f.appliances.y;
+  appliance(ctx, appX, appY + 4, 25, 45, "water", colors, theme);
+  appliance(ctx, appX + 30, appY, 40, 53, "cooler", colors, theme);
+  if (!narrow) appliance(ctx, appX + 75, appY, 37, 53, "fridge", colors, theme);
+
+  if (!narrow && f.sofa) {
+    const s = f.sofa;
+    rr(ctx, s.x - 2, s.y + 5, s.w + 4, s.h + 2, 10);
+    ctx.fillStyle = "rgba(15,23,42,.1)";
+    ctx.fill();
+    rr(ctx, s.x, s.y, s.w, s.h, 10);
+    ctx.fillStyle = theme.dark ? "#2a3342" : "#e3e8ee";
+    ctx.fill();
+    ctx.strokeStyle = colors.border;
+    ctx.stroke();
+    rr(ctx, s.x + 8, s.y + 11, 15, 11, 4);
+    ctx.fillStyle = "#e59866";
+    ctx.fill();
+    rr(ctx, s.x + s.w - 23, s.y + 11, 15, 11, 4);
+    ctx.fillStyle = "#7fb3d5";
+    ctx.fill();
+
+    if (f.coffeeTable) {
+      const ct = f.coffeeTable;
+      ctx.beginPath();
+      ctx.arc(ct.x, ct.y, ct.r, 0, Math.PI * 2);
+      ctx.fillStyle = "#eddcc8";
+      ctx.fill();
+      ctx.strokeStyle = colors.border;
+      ctx.stroke();
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath();
+      ctx.arc(ct.x - 3, ct.y - 2, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#f59e0b";
+      ctx.beginPath();
+      ctx.arc(ct.x + 2, ct.y - 3, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (f.plant) drawPottedPlant(ctx, f.plant.x, f.plant.y, colors, .68);
+  }
+
+  const rackX = f.rack.x + 9;
+  const rackY = f.rack.y + 18;
+  ctx.save();
+  rr(ctx, rackX - 9, rackY - 18, 18, 31, 4);
+  ctx.fillStyle = theme.dark ? "#1e2430" : "#e5e7eb";
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.stroke();
+  for (let index = 0; index < 3; index += 1) {
+    const y = rackY - 11 + index * 9;
+    ctx.fillStyle = "#475569";
+    ctx.fillRect(rackX - 5, y, 10, 2);
+    ctx.fillStyle = "#334155";
+    rr(ctx, rackX - 8, y - 2, 3, 6, 1);
+    ctx.fill();
+    rr(ctx, rackX + 5, y - 2, 3, 6, 1);
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(rackX, rackY + 26, 9, 0, Math.PI * 2);
+  ctx.fillStyle = "#3b82f6";
+  ctx.fill();
+  ctx.restore();
+
+  for (let index = 0; index < 2; index += 1) {
+    const phase = (now / 1000 * .9 + index * .48) % 1;
+    ctx.save();
+    ctx.strokeStyle = `rgba(120,113,108,${.35 * (1 - phase)})`;
+    ctx.beginPath();
+    ctx.moveTo(bar.x + bar.w * .76 + index * 5, bar.y + 17 - phase * 9);
+    ctx.quadraticCurveTo(bar.x + bar.w * .78 + index * 5, bar.y + 10 - phase * 9, bar.x + bar.w * .74 + index * 5, bar.y + 6 - phase * 9);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function drawBaseboardAndMat(ctx, room, entryMat, colors) {
   ctx.save();
   ctx.strokeStyle = colors.baseboard;
   ctx.lineWidth = 3;
-  ctx.strokeRect(room.x + 1.5, room.y + 1.5, room.w - 3, room.h - 3);
+  rr(ctx, room.x + 1.5, room.y + 1.5, room.w - 3, room.h - 3, Math.max(4, BUILDING_SHELL_CONFIG.roomRadius - 1.5));
+  ctx.stroke();
   if (entryMat) {
     rr(ctx, entryMat.x, entryMat.y, entryMat.w, entryMat.h, 3);
     ctx.fillStyle = colors.mat;
@@ -826,7 +986,7 @@ function drawExtra(ctx, layout, colors, theme) {
   const room = layout.rooms.extra;
   if (!room) return;
   const cx = Math.round(room.x + room.w * .38);
-  const cy = Math.round(room.y + Math.min(room.h * .56, 106));
+  const cy = room.y + Math.round(room.h * .5);
 
   // Meeting area rug + oval wood conference table + backed chairs
   ctx.save();
@@ -886,6 +1046,83 @@ function drawExtra(ctx, layout, colors, theme) {
   drawPottedPlant(ctx, room.x + 28, room.y + room.h - 28, colors, .85);
 }
 
+function drawOfficeDecor(ctx, layout, colors, theme) {
+  const officeFix = layout.fixtures?.office;
+  if (!officeFix) return;
+  if (officeFix.wallArt) {
+    const a = officeFix.wallArt;
+    ctx.save();
+    rr(ctx, a.x, a.y + 1, a.w, a.h, 3);
+    ctx.fillStyle = colors.shadow;
+    ctx.fill();
+    rr(ctx, a.x, a.y, a.w, a.h, 3);
+    ctx.fillStyle = colors.card;
+    ctx.fill();
+    ctx.strokeStyle = colors.woodDark;
+    ctx.lineWidth = .9;
+    ctx.stroke();
+    rr(ctx, a.x + 5, a.y + 3, 14, 8, 1.5);
+    ctx.fillStyle = theme.dark ? "rgba(56,189,248,.24)" : "rgba(180,83,9,.16)";
+    ctx.fill();
+    rr(ctx, a.x + 23, a.y + 3, 14, 8, 1.5);
+    ctx.fillStyle = theme.dark ? "rgba(52,211,153,.24)" : "rgba(22,163,74,.16)";
+    ctx.fill();
+    rr(ctx, a.x + 41, a.y + 3, 14, 8, 1.5);
+    ctx.fillStyle = theme.dark ? "rgba(251,191,36,.24)" : "rgba(217,119,6,.16)";
+    ctx.fill();
+    ctx.restore();
+  }
+  for (const d of officeFix.decor || []) {
+    if (d.kind === "plant_ficus") {
+      drawMonsteraPlant(ctx, d.x + d.w / 2, d.y + d.h * .58, colors, .78);
+    } else if (d.kind === "plant_snake") {
+      drawSnakePlant(ctx, d.x + d.w / 2, d.y + d.h * .58, colors);
+    } else if (d.kind === "plant_fern") {
+      drawPottedPlant(ctx, d.x + d.w / 2, d.y + d.h * .46, colors, .72);
+    } else if (d.kind === "credenza") {
+      ctx.save();
+      rr(ctx, d.x + 1, d.y + 2, d.w, d.h, 4);
+      ctx.fillStyle = colors.shadow;
+      ctx.fill();
+      rr(ctx, d.x, d.y, d.w, d.h, 4);
+      ctx.fillStyle = colors.wood;
+      ctx.fill();
+      ctx.strokeStyle = colors.woodDark;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      const spines = ["#b45309", "#0f766e", "#334155", "#7e22ce"];
+      if (d.w < d.h) {
+        rr(ctx, d.x + 3, d.y + 3, d.w - 6, d.h - 6, 2);
+        ctx.fillStyle = theme.dark ? "rgba(15,23,42,.35)" : "rgba(255,255,255,.22)";
+        ctx.fill();
+        for (let i = 0; i < spines.length; i += 1) {
+          rr(ctx, d.x + 4, d.y + 7 + i * 7, d.w - 8, 4.5, 1);
+          ctx.fillStyle = spines[i];
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(d.x + d.w / 2, d.y + d.h - 11, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = colors.leafMid;
+        ctx.fill();
+      } else {
+        rr(ctx, d.x + 3, d.y + 3, d.w - 6, d.h - 6, 2);
+        ctx.fillStyle = theme.dark ? "rgba(15,23,42,.35)" : "rgba(255,255,255,.22)";
+        ctx.fill();
+        for (let i = 0; i < spines.length; i += 1) {
+          rr(ctx, d.x + 7 + i * 7, d.y + 4, 4.5, d.h - 8, 1);
+          ctx.fillStyle = spines[i];
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(d.x + d.w - 11, d.y + d.h / 2, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = colors.leafMid;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+}
+
 function stationBounds(atlas, desk, boss) { const scale = boss ? .42 : .44; const deskSize = propFrame(atlas, boss ? "desk_boss" : "desk", scale); const chairSize = propFrame(atlas, boss ? "chair_boss" : "chair", scale); const top = desk.y - deskSize.h / 2; const chairTop = top + deskSize.h * (boss ? .56 : .48); return { scale, deskSize, chairSize, left: desk.x - deskSize.w / 2, top, screenY: top - deskSize.h * (boss ? .04 : .25), chairTop }; }
 
 function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now, bots) {
@@ -916,13 +1153,36 @@ export function decisionWaitFacing(actorX, ownerCenterX) {
   return actorX < ownerCenterX - 6 ? -1 : 1;
 }
 
-export function resolveActorPose({ bot = {}, actor = {}, zone = "desk", seated = false, walking = false, now = 0, ownerCenterX = null, dx = null, dy = null } = {}) {
+export function destinationFacing({ zone = "desk", actor = {}, slot = null, targetCenterX = null, ownerCenterX = null } = {}) {
+  if (zone === "decision") return decisionWaitFacing(actor?.x ?? slot?.x, ownerCenterX);
+  if (zone === "coffee" || zone === "sofa" || zone === "smoking") {
+    if (slot?.facing === 1 || slot?.facing === -1) return slot.facing;
+    if (Number.isFinite(actor?.x) && Number.isFinite(targetCenterX)) return actor.x < targetCenterX - 4 ? -1 : 1;
+    return 1;
+  }
+  return 1;
+}
+
+export function resolveActorPose({
+  bot = {},
+  actor = {},
+  zone = "desk",
+  seated = false,
+  walking = false,
+  now = 0,
+  ownerCenterX = null,
+  slot = null,
+  targetCenterX = null,
+  dx = null,
+  dy = null,
+} = {}) {
   const timeMs = Number(now || 0);
   if (walking) {
     const elapsedMs = actor?.plan ? Math.max(0, timeMs - Number(actor.beganAt || 0)) : timeMs;
     const walkFps = actor?.plan?.fps || ANIMATION_FPS.walk;
     let vx = 0;
     let vy = 0;
+    let carryFacing = actor?.facing;
     if (Number.isFinite(dx) || Number.isFinite(dy)) {
       vx = Number(dx || 0);
       vy = Number(dy || 0);
@@ -930,11 +1190,12 @@ export function resolveActorPose({ bot = {}, actor = {}, zone = "desk", seated =
       const current = positionAt(actor.plan, elapsedMs);
       vx = current?.dx || 0;
       vy = current?.dy || 0;
+      if (current?.facing === 1 || current?.facing === -1) carryFacing = current.facing;
     } else if (Number.isFinite(actor?.moveDx) || Number.isFinite(actor?.moveDy)) {
       vx = Number(actor.moveDx || 0);
       vy = Number(actor.moveDy || 0);
     }
-    const motion = walkDirectionFor(vx, vy, actor?.facing);
+    const motion = walkDirectionFor(vx, vy, carryFacing);
     return { state: motion.state, frame: (elapsedMs / 1000) * walkFps, bobY: 0, facing: motion.facing };
   }
   if (!seated && (bot.needsDecision || zone === "decision")) {
@@ -942,11 +1203,24 @@ export function resolveActorPose({ bot = {}, actor = {}, zone = "desk", seated =
       state: "walk",
       frame: 0,
       bobY: Math.sin((timeMs / 1000) * DECISION_BOB.speed) * DECISION_BOB.amplitude,
-      facing: decisionWaitFacing(actor?.x, ownerCenterX),
+      facing: destinationFacing({ zone: "decision", actor, slot, ownerCenterX }),
     };
   }
   if (!seated && (zone === "coffee" || zone === "smoking")) {
-    return { state: "walk", frame: 0, bobY: 0, facing: 1 };
+    return {
+      state: "walk",
+      frame: 0,
+      bobY: 0,
+      facing: destinationFacing({ zone, actor, slot, targetCenterX }),
+    };
+  }
+  if (!seated && zone === "sofa") {
+    return {
+      state: "standby",
+      frame: (timeMs / 1000) * ANIMATION_FPS.standby,
+      bobY: 0,
+      facing: destinationFacing({ zone: "sofa", actor, slot, targetCenterX }),
+    };
   }
   if (!seated && zone === "treadmill") {
     return { state: "treadmill", frame: (timeMs / 1000) * ANIMATION_FPS.treadmill, bobY: 0, facing: 1 };
@@ -969,7 +1243,7 @@ export function stepActor(actor, now) {
     actor.y = current.y;
     actor.moveDx = current.dx;
     actor.moveDy = current.dy;
-    actor.facing = facingForDelta(current.dx, actor.facing);
+    actor.facing = current.facing === 1 || current.facing === -1 ? current.facing : facingForDelta(current.dx, actor.facing);
   }
   if (elapsed >= actor.plan.duration) {
     const end = actor.plan.segments.at(-1)?.to;
@@ -987,17 +1261,62 @@ export function stepActor(actor, now) {
   return actor;
 }
 
+function zoneTargetCenterX(layout, zone) {
+  if (zone === "decision") return layout?.fixtures?.decision?.centerX ?? (layout?.rooms?.decision ? layout.rooms.decision.x + layout.rooms.decision.w / 2 : null);
+  if (zone === "coffee") return layout?.fixtures?.lounge?.barCenterX ?? null;
+  if (zone === "sofa") return layout?.fixtures?.lounge?.sofaCenterX ?? null;
+  if (zone === "smoking") return layout?.fixtures?.smoking?.tableCenterX ?? null;
+  return null;
+}
+
 function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, theme, colors, now, seated) {
   const waitingStart = Boolean(actor.plan) && now < Number(actor.beganAt || 0);
   const zone = waitingStart ? actor.originZone || "desk" : assignment.zone || "desk";
   const walking = isActivelyWalking(actor, now);
-  const ownerCenterX = layout?.rooms?.decision ? layout.rooms.decision.x + layout.rooms.decision.w / 2 : null;
-  const pose = resolveActorPose({ bot, actor, zone, seated, walking, now, ownerCenterX });
+  const ownerCenterX = zoneTargetCenterX(layout, "decision");
+  const slot = roomSlotPoint(layout, zone, assignment.slot || 0);
+  const targetCenterX = zoneTargetCenterX(layout, zone);
+  const pose = resolveActorPose({ bot, actor, zone, seated, walking, now, ownerCenterX, slot, targetCenterX });
   const scale = seated ? DESK_SEAT_RENDER.scale : layout.mode === "wide" ? .57 : .48;
   const y = seated ? stationBounds(atlas, desk, isBoss(bot, index)).chairTop + DESK_SEAT_RENDER.bottomOffset : actor.y + 20 + pose.bobY;
   const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, pose.state, actor.x, y, scale, pose.frame, pose.facing) || { width: 42, height: 62 };
-  if (!seated && zone === "coffee" && !walking) { drawProp(ctx, atlas, "coffee_cup", actor.x - sprite.width * .52, actor.y - sprite.height * .19, scale * .9); ctx.save(); ctx.strokeStyle = "rgba(120,113,108,.42)"; ctx.beginPath(); ctx.moveTo(actor.x - sprite.width * .25, actor.y - sprite.height * .32); ctx.quadraticCurveTo(actor.x - sprite.width * .12, actor.y - sprite.height * .51, actor.x - sprite.width * .2, actor.y - sprite.height * .62); ctx.stroke(); ctx.restore(); }
-  if (!seated && zone === "smoking" && !walking) { const x = actor.x - sprite.width * .42; const ySmoke = actor.y - sprite.height * .26; ctx.save(); ctx.strokeStyle = "#f8fafc"; ctx.lineWidth = 2.3; ctx.beginPath(); ctx.moveTo(x, ySmoke); ctx.lineTo(x - 10, ySmoke - 2); ctx.stroke(); ctx.fillStyle = "#f97316"; ctx.beginPath(); ctx.arc(x - 11, ySmoke - 2, 2, 0, Math.PI * 2); ctx.fill(); for (let part = 0; part < 3; part += 1) { const phase = (now / 1000 * .75 + part * .32) % 1; ctx.strokeStyle = `rgba(100,116,139,${.4 * (1 - phase)})`; ctx.beginPath(); ctx.arc(x - 12 - Math.sin(phase * 5 + part) * 4, ySmoke - 5 - phase * 22, 3 + phase * 4, 0, Math.PI * 1.5); ctx.stroke(); } ctx.restore(); }
+  const dir = pose.facing === -1 ? -1 : 1;
+  if (!seated && zone === "coffee" && !walking) {
+    const cupX = dir === -1 ? actor.x + sprite.width * .18 : actor.x - sprite.width * .52;
+    const steamX = dir === -1 ? actor.x + sprite.width * .32 : actor.x - sprite.width * .25;
+    drawProp(ctx, atlas, "coffee_cup", cupX, actor.y - sprite.height * .19, scale * .9);
+    ctx.save();
+    ctx.strokeStyle = "rgba(120,113,108,.42)";
+    ctx.beginPath();
+    ctx.moveTo(steamX, actor.y - sprite.height * .32);
+    ctx.quadraticCurveTo(steamX - dir * sprite.width * .12, actor.y - sprite.height * .51, steamX - dir * sprite.width * .05, actor.y - sprite.height * .62);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (!seated && zone === "smoking" && !walking) {
+    const x = dir === -1 ? actor.x + sprite.width * .32 : actor.x - sprite.width * .42;
+    const tipX = x - dir * 10;
+    const ySmoke = actor.y - sprite.height * .26;
+    ctx.save();
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2.3;
+    ctx.beginPath();
+    ctx.moveTo(x, ySmoke);
+    ctx.lineTo(tipX, ySmoke - 2);
+    ctx.stroke();
+    ctx.fillStyle = "#f97316";
+    ctx.beginPath();
+    ctx.arc(tipX - dir, ySmoke - 2, 2, 0, Math.PI * 2);
+    ctx.fill();
+    for (let part = 0; part < 3; part += 1) {
+      const phase = (now / 1000 * .75 + part * .32) % 1;
+      ctx.strokeStyle = `rgba(100,116,139,${.4 * (1 - phase)})`;
+      ctx.beginPath();
+      ctx.arc(tipX - dir * 2 - Math.sin(phase * 5 + part) * 4, ySmoke - 5 - phase * 22, 3 + phase * 4, 0, Math.PI * 1.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors);
 }
 
@@ -1059,7 +1378,7 @@ export class OfficeRenderer {
         else if (now >= actor.beganAt) { actor.originTarget = null; actor.originZone = "desk"; }
         const fromNode = (!actor.plan || now < actor.beganAt) && actor.node && this.graph.nodes[actor.node] ? actor.node : this.nearestNode(actor.x, actor.y) || desk.id;
         const path = routeToPoint(this.graph, actor, fromNode, target, dest);
-        const plan = path ? travelPlan(path, WALK_SPEED) : null;
+        const plan = path ? travelPlan(path, WALK_SPEED, actor.facing) : null;
         actor.plan = plan?.segments?.length ? plan : null;
         actor.beganAt = now + Number(assignment.stagger || 0);
         actor.target = target;
@@ -1073,7 +1392,7 @@ export class OfficeRenderer {
       } else if (resized && actor.plan) {
         const fromNode = this.nearestNode(actor.x, actor.y) || desk.id;
         const path = routeToPoint(this.graph, actor, fromNode, target, dest);
-        const plan = path ? travelPlan(path, WALK_SPEED) : null;
+        const plan = path ? travelPlan(path, WALK_SPEED, actor.facing) : null;
         actor.plan = plan?.segments?.length ? plan : null;
         actor.beganAt = Math.max(now, actor.beganAt);
         if (!actor.plan) {
@@ -1101,6 +1420,7 @@ export class OfficeRenderer {
     drawSmoking(ctx, layout, colors, theme, now);
     drawRestroom(ctx, this.atlas, layout, colors, theme);
     drawExtra(ctx, layout, colors, theme);
+    drawOfficeDecor(ctx, layout, colors, theme);
     const deskY = layout.fixtures?.decision?.deskY ?? (layout.rooms.decision.y + 106);
     this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }]; const stations = [];
     this.bots.forEach((bot, index) => { const desk = layout.desks[index]; if (desk) stations[index] = drawStationBase(ctx, this.atlas, desk, bot, index, theme, colors, now, this.bots); });
