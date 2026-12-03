@@ -167,6 +167,21 @@ function workerFrom(worktree) {
   };
 }
 
+function finiteTimestamp(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : null;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+export function resolveBotLastActivityAt(home = null, botWorkers = []) {
+  const primary = Math.max(finiteTimestamp(home?.lastActivityAt) || 0, finiteTimestamp(botWorkers?.[0]?.lastActivityAt) || 0);
+  if (primary > 0) return primary;
+  return finiteTimestamp(home?.agents?.[0]?.updatedAt);
+}
+
 export function buildOfficeSnapshot(rawBots = [], rawWorktrees = [], needsByBot = new Map(), now = Date.now(), { botListOk = true } = {}) {
   const homes = new Map();
   const workers = new Map();
@@ -201,7 +216,7 @@ export function buildOfficeSnapshot(rawBots = [], rawWorktrees = [], needsByBot 
       activity: cleanText(needsYouItems[0]?.ask?.questions?.[0]?.prompt || needsYouItems[0]?.title || botWorkers[0]?.activity || home?.agents?.[0]?.toolInput || raw.specialty || "", 180),
       workers: botWorkers,
       workingWorkers,
-      lastActivityAt: Math.max(Number(home?.lastActivityAt || 0), Number(botWorkers[0]?.lastActivityAt || 0)) || null,
+      lastActivityAt: resolveBotLastActivityAt(home, botWorkers),
     };
   }).sort(stableBotCompare);
   const summary = {

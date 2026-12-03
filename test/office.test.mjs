@@ -7,6 +7,7 @@ import {
   collectOfficeSnapshot,
   fetchBotList,
   parseAskFromEvents,
+  resolveBotLastActivityAt,
 } from "../worker/orca-data.mjs";
 import { buildDecisionArgs, createOwnerStore, mergeRefreshSnapshot, OWNER_STORAGE_KEY } from "../worker/main.mjs";
 import {
@@ -20,9 +21,12 @@ import {
   STATION_METRICS,
 } from "../panel/layout.js";
 import {
+  activityAgeMs,
+  activityTimestamp,
   allocateSlots,
   assignmentsChanged,
   createSlotExpiryController,
+  priorityFor,
   shouldReallocateSlots,
   SLOT_LIMITS,
   SLOT_RECHECK_INTERVAL_MS,
@@ -58,6 +62,7 @@ import { contrastRatio, parseCssRgb, readThemeFromCss, rgbFromCss, subscribeThem
 import { readFileSync } from "node:fs";
 import {
   actorPhaseFor,
+  actorScaleFor,
   ANIMATION_FPS,
   ARCHITECTURE_RENDER_CONFIG,
   assignBotStations,
@@ -90,6 +95,7 @@ import {
   standingNamePillY,
   stationBounds,
   stepActor,
+  treadmillBeltRect,
   washroomMotionAt,
 } from "../panel/renderer.js";
 import {
@@ -2040,5 +2046,144 @@ test("sofa slots align full-body feet on sofa seat, clamp pills inside lounge, a
     assert.ok(pillY + NAME_PILL_HEIGHT <= lounge.y + lounge.h);
     const path = routeToPoint(graph, layout.desks[0].seatEntry, layout.desks[0].id, "lounge_hub", slot);
     assert.ok(path && isOrthogonalPath(path) && !hitsSolidWall(graph, path));
+  }
+});
+
+test("completed cooldown, null lastActivityAt age=Infinity, and home agent updatedAt fallback preserve priorities", () => {
+  const now = 10 * 60_000;
+  // Recent completed (< 2m) stays P2; completed past 2m cooldown transitions to P3.
+  assert.equal(priorityFor({ state: "completed", lastActivityAt: now - 30_000 }, now, 2), 2);
+  assert.equal(priorityFor({ state: "completed", lastActivityAt: now - 120_000 }, now, 2), 3);
+  assert.equal(priorityFor({ state: "completed", lastActivityAt: now - 5 * 60_000 }, now, 2), 3);
+
+  // Null/missing timestamps yield Infinity age and P3 for idle and completed bots without active workers.
+  for (const state of ["idle", "completed"]) {
+    for (const lastActivityAt of [null, undefined]) {
+      const bot = { id: `b-${state}`, state, lastActivityAt, workingWorkers: 0, workers: [] };
+      assert.equal(activityTimestamp(bot), null);
+      assert.equal(activityAgeMs(bot, now), Infinity);
+      assert.equal(priorityFor(bot, now, 2), 3);
+    }
+  }
+
+  // Active working / working worker / decision priorities remain intact.
+  assert.equal(priorityFor({ state: "working", lastActivityAt: null }, now, 2), 1);
+  assert.equal(priorityFor({ state: "completed", lastActivityAt: null, workingWorkers: 1 }, now, 2), 1);
+  assert.equal(priorityFor({ state: "idle", lastActivityAt: null, needsDecision: true }, now, 2), 0);
+
+  // Snapshot activity timestamp fallback uses home.agents[0].updatedAt when primary timestamps are missing, else null.
+  assert.equal(resolveBotLastActivityAt({ lastActivityAt: 5000, agents: [{ updatedAt: 9000 }] }, [{ lastActivityAt: 7000 }]), 7000);
+  assert.equal(resolveBotLastActivityAt({ lastActivityAt: null, agents: [{ updatedAt: "2026-12-03T04:00:00Z" }] }, []), Date.parse("2026-12-03T04:00:00Z"));
+  assert.equal(resolveBotLastActivityAt({ lastActivityAt: null, agents: [{ updatedAt: null }] }, []), null);
+
+  const isoFallback = Date.parse("2026-12-03T04:10:00Z");
+  const snap = buildOfficeSnapshot(
+    [
+      { id: "bot-agent-ts", name: "AgentFallback" },
+      { id: "bot-null-ts", name: "NoTimestamp" },
+    ],
+    [
+      { worktreeId: "wt-1", bot: "AgentFallback", botHome: true, status: "done", agents: [{ state: "done", updatedAt: isoFallback }] },
+      { worktreeId: "wt-2", bot: "NoTimestamp", botHome: true, status: "done", agents: [{ state: "done" }] },
+    ],
+    new Map(),
+    isoFallback + 300_000,
+  );
+  const agentBot = snap.bots.find((b) => b.name === "AgentFallback");
+  const nullBot = snap.bots.find((b) => b.name === "NoTimestamp");
+  assert.equal(agentBot.lastActivityAt, isoFallback);
+  assert.equal(nullBot.lastActivityAt, null);
+
+  // Finite P2 cooldown automatically signals reallocation once cooldown expires.
+  const recentAlloc = allocateSlots([{ id: "cool", state: "completed", lastActivityAt: now - 30_000 }], { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true });
+  assert.equal(recentAlloc.cool.priority, 2);
+  assert.equal(recentAlloc.cool.zone, "standby");
+  assert.equal(shouldReallocateSlots(recentAlloc, now + 60_000), false);
+  assert.equal(shouldReallocateSlots(recentAlloc, now + 90_000), true);
+});
+
+test("one working primary and five idle/completed bots including null timestamps distribute across multiple leisure zones", () => {
+  const now = 20 * 60_000;
+  const bots = [
+    { id: "primary", name: "个人助理", isBoss: true, state: "working", lastActivityAt: now - 10_000 },
+    { id: "ops", name: "运维部署", state: "idle", lastActivityAt: null },
+    { id: "design", name: "前端设计", state: "idle", lastActivityAt: now - 8 * 60_000 },
+    { id: "research", name: "需求调研", state: "completed", lastActivityAt: now - 10 * 60_000 },
+    { id: "creator", name: "Bots Creator", state: "completed", lastActivityAt: now - 15 * 60_000 },
+    { id: "dev", name: "软件开发", state: "completed", lastActivityAt: null },
+  ];
+
+  const alloc = allocateSlots(bots, { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true });
+  assert.equal(alloc.primary.priority, 1);
+  assert.equal(alloc.primary.zone, "desk");
+
+  const p3Entries = bots.slice(1).map((bot) => alloc[bot.id]);
+  assert.ok(p3Entries.every((entry) => entry.priority === 3));
+  assert.ok(p3Entries.every((entry) => ["coffee", "smoking", "sofa", "treadmill", "washroom"].includes(entry.zone)));
+  assert.ok(new Set(p3Entries.map((entry) => entry.zone)).size >= 3, `expected >= 3 distinct slacking zones, got ${p3Entries.map((e) => e.zone)}`);
+  for (const [zone, limit] of Object.entries(SLOT_LIMITS)) {
+    assert.ok(Object.values(alloc).filter((entry) => entry.zone === zone).length <= limit, `${zone} exceeded capacity`);
+  }
+  assert.deepEqual(alloc, allocateSlots(bots, { now, idleSlackDelayMinutes: 2, enableIdleSlacking: true }));
+});
+
+test("wide and narrow treadmill slot, scale, belt rect, name pill, and non-entry obstacles align with true fixture geometry", () => {
+  for (const [width, bots, vh, scaleRange] of [
+    [700, 6, 820, [0.46, 0.50]],
+    [1040, 6, 903, [0.46, 0.50]],
+    [360, 6, 0, [0.38, 0.42]],
+    [480, 6, 900, [0.38, 0.42]],
+  ]) {
+    const layout = createOfficeLayout(width, bots, vh);
+    const graph = doorwayGraph(layout);
+    const lounge = layout.rooms.lounge;
+    const tm = layout.fixtures.lounge.treadmill;
+    const slot = layout.slots.treadmill[0];
+    const xRatio = (slot.x - tm.x) / tm.w;
+    const feetY = slot.y + 20;
+    const yRatio = (feetY - tm.y) / tm.h;
+
+    assert.ok(xRatio >= 0.58 && xRatio <= 0.72, `${width}px treadmill x ratio ${xRatio.toFixed(3)} out of [0.58, 0.72]`);
+    assert.ok(yRatio >= 0.56 && yRatio <= 0.76, `${width}px treadmill feet y ratio ${yRatio.toFixed(3)} out of [0.56, 0.76]`);
+    assert.ok(feetY < tm.y + tm.h, `${width}px treadmill feet must sit above treadmill bottom`);
+
+    const runScale = actorScaleFor({ layout, seated: false, zone: "treadmill", walking: false });
+    const walkScale = actorScaleFor({ layout, seated: false, zone: "treadmill", walking: true });
+    const [minScale, maxScale] = scaleRange;
+    assert.ok(runScale >= minScale && runScale <= maxScale, `${width}px treadmill runner scale ${runScale} out of [${minScale}, ${maxScale}]`);
+    assert.ok(runScale < walkScale, `${width}px treadmill runner scale must remain smaller than walking scale`);
+
+    const belt = treadmillBeltRect(tm);
+    assert.ok(belt && belt.x >= tm.x + tm.w * 0.4 && belt.x + belt.w <= tm.x + tm.w);
+    assert.ok(belt.y >= tm.y && belt.y + belt.h <= tm.y + tm.h);
+
+    const pillY = standingNamePillY({ actor: slot, zone: "treadmill", layout, walking: false });
+    assert.ok(pillY >= tm.y + tm.h, `${width}px treadmill pill y ${pillY} overlaps treadmill bottom ${tm.y + tm.h}`);
+    assert.ok(pillY + NAME_PILL_HEIGHT <= lounge.y + lounge.h, `${width}px treadmill pill escapes lounge bounds`);
+
+    assert.equal(
+      isSegmentBlocked(graph, { x: tm.x - 10, y: tm.y + Math.round(tm.h * .5) }, { x: slot.x, y: tm.y + Math.round(tm.h * .5) }),
+      true,
+      `${width}px horizontal cut through treadmill console must be blocked`,
+    );
+    assert.equal(
+      isSegmentBlocked(graph, { x: slot.x, y: tm.y + tm.h + 12 }, { x: slot.x, y: slot.y }),
+      true,
+      `${width}px bottom-up cut through treadmill belt deck must be blocked`,
+    );
+
+    const allObstacles = [
+      ...graph.officeObstacles,
+      ...graph.decisionObstacles,
+      ...graph.loungeObstacles,
+      ...graph.smokingObstacles,
+      ...graph.washroomObstacles,
+    ];
+    const toTm = routeToPoint(graph, layout.desks[0].seatEntry, layout.desks[0].id, "treadmill", slot);
+    const backTm = routeToPoint(graph, slot, "treadmill", layout.desks[0].id, layout.desks[0].seatEntry);
+    for (const path of [toTm, backTm]) {
+      assert.ok(path && path.length >= 2 && isOrthogonalPath(path) && !hitsSolidWall(graph, path));
+      for (const obs of allObstacles) assert.equal(intersectsRect(path, obs), false, `${width}px treadmill path crosses ${obs.kind}`);
+    }
   }
 });

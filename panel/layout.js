@@ -369,7 +369,7 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
     const treadmill = {
       kind: "treadmill",
       x: treadmillX,
-      y: room.y + room.h - treadmillH - 18,
+      y: room.y + room.h - treadmillH - 24,
       w: treadmillW,
       h: treadmillH,
     };
@@ -388,12 +388,17 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
       { x: Math.round(room.x + 106), y: sofaLaneY, facing: 1 },
     ];
     const treadmillSlot = {
-      x: Math.round(treadmill.x + treadmill.w * .48),
-      y: Math.round(treadmill.y + treadmill.h * .48),
+      x: Math.round(treadmill.x + treadmill.w * .64),
+      y: Math.round(treadmill.y + treadmill.h * .64 - 20),
       facing: 1,
     };
+    const consoleW = Math.round(treadmill.w * .44);
+    const treadmillObstacles = [
+      { kind: "treadmill_console", x: treadmill.x, y: treadmill.y, w: consoleW, h: treadmill.h },
+      { kind: "treadmill_deck", x: treadmill.x + consoleW, y: treadmillSlot.y + 4, w: treadmill.w - consoleW, h: Math.max(8, (treadmill.y + treadmill.h) - (treadmillSlot.y + 4)) },
+    ];
     const coffeeNode = { x: Math.round(room.x + 76), y: coffeeLaneY };
-    const obstacles = [bar, appliances, rack];
+    const obstacles = [bar, appliances, rack, ...treadmillObstacles];
     return {
       mode,
       barScale,
@@ -434,7 +439,7 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
   const treadmillH = Math.round(130 * treadmillScale);
   const treadmill = {
     x: room.x + room.w - treadmillW - 18,
-    y: room.y + room.h - treadmillH - 20,
+    y: room.y + room.h - treadmillH - 24,
     w: treadmillW,
     h: treadmillH,
   };
@@ -460,10 +465,15 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
     { x: Math.round(sofa.x + sofa.w * .76), y: sofaLaneY, facing: 1 },
   ];
   const treadmillSlot = {
-    x: Math.round(treadmill.x + treadmill.w * .48),
-    y: Math.round(treadmill.y + treadmill.h * .48),
+    x: Math.round(treadmill.x + treadmill.w * .64),
+    y: Math.round(treadmill.y + treadmill.h * .64 - 20),
     facing: 1,
   };
+  const consoleW = Math.round(treadmill.w * .44);
+  const treadmillObstacles = [
+    { kind: "treadmill_console", x: treadmill.x, y: treadmill.y, w: consoleW, h: treadmill.h },
+    { kind: "treadmill_deck", x: treadmill.x + consoleW, y: treadmillSlot.y + 4, w: treadmill.w - consoleW, h: Math.max(8, (treadmill.y + treadmill.h) - (treadmillSlot.y + 4)) },
+  ];
   const sofaObstacles = [
     { kind: "sofa", x: sofa.x, y: sofa.y, w: sofa.w, h: 18 },
     { kind: "sofa_arm_left", x: sofa.x, y: sofa.y, w: 7, h: sofa.h },
@@ -474,6 +484,7 @@ function buildLoungeFixtures(room, mode, doorSmokingX, doorRestroomX) {
     appliances,
     rack,
     ...sofaObstacles,
+    ...treadmillObstacles,
     { kind: "coffee_table", x: coffeeTable.x - coffeeTable.r, y: coffeeTable.y - coffeeTable.r, w: coffeeTable.r * 2, h: coffeeTable.r * 2 },
     { kind: "lounge_plant", x: plant.x - 8, y: plant.y - 9, w: 16, h: 18 },
   ];

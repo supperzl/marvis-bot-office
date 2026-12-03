@@ -29,19 +29,24 @@ function seededDurationMs(seed, minMinutes, maxMinutes) {
   return Math.round(Math.min(maxMinutes, Math.max(minMinutes, picked)) * 60_000);
 }
 
-function activityTimestamp(bot, now) {
-  return typeof bot?.lastActivityAt === "number" && Number.isFinite(bot.lastActivityAt) ? bot.lastActivityAt : now;
+export function activityTimestamp(bot) {
+  return typeof bot?.lastActivityAt === "number" && Number.isFinite(bot.lastActivityAt) ? bot.lastActivityAt : null;
+}
+
+export function activityAgeMs(bot, now = Date.now()) {
+  const ts = activityTimestamp(bot);
+  return ts === null ? Infinity : Math.max(0, Number(now) - ts);
 }
 
 export function priorityFor(bot, now, idleSlackDelayMinutes = 2) {
   if (bot.needsDecision || (bot.needsYouItems || []).length) return 0;
   if (bot.state === "working" || bot.workingWorkers || (bot.workers || []).some((worker) => worker.state === "working" || worker.needsDecision)) return 1;
-  const age = Math.max(0, now - activityTimestamp(bot, now));
-  if (bot.state === "completed" || age < idleSlackDelayMinutes * 60_000) return 2;
-  return 3;
+  const cooldownMs = Math.max(0, Number(idleSlackDelayMinutes) || 0) * 60_000;
+  return activityAgeMs(bot, now) < cooldownMs ? 2 : 3;
 }
 
 export function allocateSlots(bots, { now = Date.now(), idleSlackDelayMinutes = 2, enableIdleSlacking = true, previous = {} } = {}) {
+  const cooldownMs = Math.max(0, Number(idleSlackDelayMinutes) || 0) * 60_000;
   const free = new Map(ZONES.map((zone) => [zone.id, zone.capacity]));
   const ordered = [...(bots || [])].sort((a, b) => priorityFor(a, now, idleSlackDelayMinutes) - priorityFor(b, now, idleSlackDelayMinutes) || String(a.id).localeCompare(String(b.id)));
   const output = {};
@@ -82,7 +87,12 @@ export function allocateSlots(bots, { now = Date.now(), idleSlackDelayMinutes = 
     const priority = priorityFor(bot, now, idleSlackDelayMinutes);
     if (priority === 0) { output[bot.id] = makeEntry(priority, "decision", now); continue; }
     if (priority === 1) { output[bot.id] = makeEntry(priority, "desk", now); continue; }
-    if (priority === 2 || !enableIdleSlacking) { output[bot.id] = makeEntry(priority, "standby", now); continue; }
+    if (priority === 2 || !enableIdleSlacking) {
+      const ts = activityTimestamp(bot);
+      const until = enableIdleSlacking && priority === 2 && ts !== null ? ts + cooldownMs : Infinity;
+      output[bot.id] = makeEntry(priority, "standby", until);
+      continue;
+    }
 
     const old = previous?.[bot.id];
     if (old && old.priority === 3 && Number(old.until) > now) {
@@ -121,7 +131,7 @@ export function allocateSlots(bots, { now = Date.now(), idleSlackDelayMinutes = 
     const fullCycleMask = (1 << ZONES.length) - 1;
     let seenMask = wasIdle ? (Number(old.seenMask) || 0) : 0;
     if ((seenMask & fullCycleMask) === fullCycleMask) seenMask = 0;
-    const idleAge = Math.max(0, now - activityTimestamp(bot, now));
+    const idleAge = activityAgeMs(bot, now);
 
     // Return periodically to own desk/standby every 2-3 out-of-desk rotations before next break cycle.
     const standbyThreshold = 2 + (hash(`${bot.id}:standby-limit:${Math.floor(nextRound / 3)}`) % 2);
@@ -166,7 +176,7 @@ export function allocateSlots(bots, { now = Date.now(), idleSlackDelayMinutes = 
 export function shouldReallocateSlots(assignments = {}, now = Date.now()) {
   for (const entry of Object.values(assignments || {})) {
     if (!entry) continue;
-    if (entry.priority !== undefined && entry.priority !== 3) continue;
+    if (entry.priority !== undefined && entry.priority !== 3 && entry.priority !== 2) continue;
     if (Number.isFinite(entry.until) && Number(entry.until) <= now) return true;
   }
   return false;

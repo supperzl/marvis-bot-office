@@ -26,6 +26,7 @@ export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
 export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, walk_up: WALK_VERTICAL_FPS, walk_down: WALK_VERTICAL_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
 export const HALF_BODY_DESK_STATES = Object.freeze(["working", "standby", "sleep"]);
 export const NAME_PILL_HEIGHT = 18;
+export const TREADMILL_SCALE_FACTOR = 0.92;
 export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, microMs: 80, idleMs: 125 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
 export const PRIMARY_BOT_NAME = "个人助理";
@@ -489,7 +490,27 @@ function appliance(ctx, x, y, w, h, kind, colors, theme) {
   if (kind === "cooler") { rr(ctx, x + 3, y + 4, w - 6, h - 9, 3); ctx.fillStyle = theme.dark ? "#172538" : "#eaf6ff"; ctx.fill(); for (let row = 0; row < 3; row += 1) { ctx.fillStyle = "rgba(15,23,42,.13)"; ctx.fillRect(x + 5, y + 10 + row * (h - 15) / 3, w - 10, 1); for (let col = 0; col < 3; col += 1) { rr(ctx, x + 7 + col * (w - 15) / 3, y + 5 + row * (h - 15) / 3, 5, 6, 1); ctx.fillStyle = ["#ef4444", "#38bdf8", "#f59e0b", "#a855f7", "#22c55e"][row + col]; ctx.fill(); } } } else if (kind === "fridge") { ctx.beginPath(); ctx.moveTo(x + 2, y + h * .36); ctx.lineTo(x + w - 2, y + h * .36); ctx.stroke(); ctx.fillStyle = "#fbbf24"; rr(ctx, x + w * .5, y + h * .5, 7, 6, 1); ctx.fill(); ctx.fillStyle = "#ef4444"; ctx.beginPath(); ctx.arc(x + w * .76, y + h * .2, 2, 0, Math.PI * 2); ctx.fill(); } else { ctx.beginPath(); ctx.arc(x + w / 2, y + 9, w * .32, 0, Math.PI * 2); ctx.fillStyle = "rgba(125,211,252,.55)"; ctx.fill(); rr(ctx, x + 4, y + h * .47, w - 8, h * .25, 2); ctx.fillStyle = theme.dark ? "#111827" : "#e5e7eb"; ctx.fill(); } ctx.restore();
 }
 
-function drawPantry(ctx, atlas, layout, colors, theme, now) {
+export function treadmillBeltRect(treadmill) {
+  if (!treadmill) return null;
+  return {
+    x: treadmill.x + treadmill.w * 0.43,
+    y: treadmill.y + treadmill.h * 0.46,
+    w: treadmill.w * 0.50,
+    h: treadmill.h * 0.13,
+  };
+}
+
+export function actorScaleFor({ layout = null, seated = false, zone = "desk", walking = false } = {}) {
+  if (seated) return DESK_SEAT_RENDER.scale;
+  const base = layout?.mode === "wide" ? .57 : .48;
+  if (!walking && zone === "treadmill") {
+    const tmScale = Number(layout?.fixtures?.lounge?.treadmillScale || 0);
+    if (tmScale > 0) return Math.min(base, Number((tmScale * TREADMILL_SCALE_FACTOR).toFixed(4)));
+  }
+  return base;
+}
+
+function drawPantry(ctx, atlas, layout, colors, theme, now, hasTreadmillRunner = false) {
   const f = layout.fixtures.lounge;
   const narrow = layout.mode === "narrow";
   const barScale = f.barScale;
@@ -506,6 +527,26 @@ function drawPantry(ctx, atlas, layout, colors, theme, now) {
   ctx.restore();
   drawProp(ctx, atlas, "water_bar", bar.x, bar.y, barScale);
   drawProp(ctx, atlas, "treadmill", treadmill.x, treadmill.y, treadmillScale);
+  if (hasTreadmillRunner) {
+    const belt = treadmillBeltRect(treadmill);
+    if (belt && belt.w > 4 && belt.h > 2) {
+      const step = Math.max(7, Math.round(belt.w / 4));
+      const offset = ((Math.max(0, Number(now) || 0) / 1000) * 28) % step;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(belt.x, belt.y, belt.w, belt.h);
+      ctx.clip();
+      ctx.strokeStyle = theme.dark ? "rgba(226,232,240,.24)" : "rgba(255,255,255,.34)";
+      ctx.lineWidth = 1.2;
+      for (let x = belt.x - step + offset; x < belt.x + belt.w + step; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, belt.y + 1);
+        ctx.lineTo(x + 2, belt.y + belt.h - 1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
 
   const stool = (x, y) => {
     ctx.save();
@@ -1180,23 +1221,34 @@ function drawStationBase(ctx, atlas, desk, bot, index, theme, colors, now, bots)
 function drawChair(ctx, atlas, desk, bot, index, bounds, bots) { const boss = isBoss(bot, index, bots); const key = boss ? "chair_boss" : "chair"; drawProp(ctx, atlas, key, desk.x - bounds.chairSize.w / 2, bounds.chairTop, bounds.scale); }
 function drawChairIcon(ctx, desk, bot, index, bounds, bots) { const boss = isBoss(bot, index, bots); const { y, size } = chairIconPosition(bounds, boss); agentIcons.draw(ctx, bot.engine, desk.x, y, size, { color: boss ? "#f8fafc" : "#334155", surface: "transparent" }); }
 
-export function standingNamePillY({ actor = {}, zone = "", layout = null } = {}) {
+export function standingNamePillY({ actor = {}, zone = "", layout = null, walking = false } = {}) {
   const baseY = Math.round(Number(actor?.y || 0) + 25);
-  if (zone !== "sofa" || !layout?.rooms?.lounge) return baseY;
+  if (!layout?.rooms?.lounge) return baseY;
   const room = layout.rooms.lounge;
+  const maxY = Math.round(room.y + room.h - NAME_PILL_HEIGHT - 2);
+  if (!walking && zone === "treadmill" && layout.fixtures?.lounge?.treadmill) {
+    const tm = layout.fixtures.lounge.treadmill;
+    return Math.min(maxY, Math.round(tm.y + tm.h + 4));
+  }
+  if (zone !== "sofa") return baseY;
   const sofa = layout.fixtures?.lounge?.sofa;
   const minY = sofa ? Math.round(Math.max(baseY, sofa.y + sofa.h)) : baseY;
-  const maxY = Math.round(room.y + room.h - NAME_PILL_HEIGHT - 2);
   return Math.min(minY, maxY);
 }
 
-function drawNamePill(ctx, bot, actor, desk, standing, colors, zone = "", layout = null) {
+function drawNamePill(ctx, bot, actor, desk, standing, colors, zone = "", layout = null, walking = false) {
   ctx.save();
   ctx.font = "650 10px system-ui";
   const width = ctx.measureText(bot.name).width + 16;
-  const y = standing ? standingNamePillY({ actor, zone, layout }) : desk.y + 65;
-  const room = standing && zone === "sofa" ? layout?.rooms?.lounge : null;
-  const x = room ? clamp(actor.x - width / 2, room.x + 4, room.x + room.w - width - 4) : actor.x - width / 2;
+  const y = standing ? standingNamePillY({ actor, zone, layout, walking }) : desk.y + 65;
+  const room = standing && (zone === "sofa" || (!walking && zone === "treadmill")) ? layout?.rooms?.lounge : null;
+  let minX = room ? room.x + 4 : -Infinity;
+  if (room && !walking && zone === "treadmill") {
+    const doorGuard = layout?.mode === "narrow" ? layout?.fixtures?.washroom?.doorX : layout?.fixtures?.lounge?.spineX;
+    if (Number.isFinite(doorGuard)) minX = Math.max(minX, doorGuard + 12);
+  }
+  const maxX = room ? Math.max(room.x + 4, room.x + room.w - width - 4) : Infinity;
+  const x = room ? clamp(actor.x - width / 2, Math.min(minX, maxX), maxX) : actor.x - width / 2;
   rr(ctx, x, y, width, NAME_PILL_HEIGHT, 9);
   ctx.fillStyle = colors.card;
   ctx.fill();
@@ -1458,7 +1510,7 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
   const slot = roomSlotPoint(layout, zone, assignment.slot || 0);
   const targetCenterX = zoneTargetCenterX(layout, zone);
   const pose = resolveActorPose({ bot, actor, index, zone, seated, walking, now, ownerCenterX, slot, targetCenterX });
-  const scale = seated ? DESK_SEAT_RENDER.scale : layout.mode === "wide" ? .57 : .48;
+  const scale = actorScaleFor({ layout, seated, zone, walking });
   const drawX = seated ? desk.x : actor.x;
   const y = seated ? stationBounds(atlas, desk, isBoss(bot, index)).chairTop + DESK_SEAT_RENDER.bottomOffset : actor.y + 20 + pose.bobY;
   const sprite = atlas.tintedCharacter(ctx, scarfFor(bot, index), theme.dark, pose.state, drawX, y, scale, pose.frame, pose.facing) || { width: 42, height: 62 };
@@ -1522,7 +1574,7 @@ function drawActor(ctx, atlas, bot, index, actor, desk, assignment, layout, them
     }
     ctx.restore();
   }
-  if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors, zone, layout);
+  if (!seated) drawNamePill(ctx, bot, actor, desk, true, colors, zone, layout, walking);
 }
 
 export class OfficeRenderer {
@@ -1623,17 +1675,9 @@ export class OfficeRenderer {
     if (!this.layout) return; const ctx = this.ctx; const theme = readTheme(); const colors = palette(theme); const layout = this.layout; const copy = strings(this.language); ctx.clearRect(0, 0, layout.width, layout.height);
     if (!this.atlas.meta || !this.atlas.props.complete || !this.atlas.chars.complete) { ctx.fillStyle = colors.sub; ctx.font = "13px system-ui"; text(ctx, "Loading furnished Marvis office…", layout.width / 2, layout.height / 2, colors.sub, "center"); return; }
     const hasNeedsDecision = this.bots.some((bot) => Boolean(bot.needsDecision));
-    drawArchitecture(ctx, layout, this.graph, colors, copy);
-    drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage, this.requestRedraw, hasNeedsDecision);
-    drawPantry(ctx, this.atlas, layout, colors, theme, now);
-    drawSmoking(ctx, layout, colors, theme, now);
-    drawRestroom(ctx, this.atlas, layout, colors, theme);
-    drawExtra(ctx, layout, colors, theme);
-    drawOfficeDecor(ctx, layout, colors, theme);
-    const deskY = layout.fixtures?.decision?.deskY ?? (layout.rooms.decision.y + 106);
-    this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }];
     const stations = [];
     const walkers = [];
+    let hasTreadmillRunner = false;
     this.bots.forEach((bot, index) => {
       const desk = layout.desks[index];
       const actor = this.actors.get(bot.id);
@@ -1643,9 +1687,22 @@ export class OfficeRenderer {
       const bounds = stationBounds(this.atlas, desk, isBoss(bot, index, this.bots));
       stations.push({ index, bot, desk, actor, bounds, seated, baseline: bounds.chairBottom });
       if (!seated) {
-        walkers.push({ index, bot, desk, actor, assignment: assignmentFallback(this.assignment, bot), baseline: actor.y + 20 });
+        const assignment = assignmentFallback(this.assignment, bot);
+        const waitingStart = Boolean(actor.plan) && now < Number(actor.beganAt || 0);
+        const zone = waitingStart ? actor.originZone || "desk" : assignment.zone || "desk";
+        if (!isActivelyWalking(actor, now) && zone === "treadmill") hasTreadmillRunner = true;
+        walkers.push({ index, bot, desk, actor, assignment, baseline: actor.y + 20 });
       }
     });
+    drawArchitecture(ctx, layout, this.graph, colors, copy);
+    drawDecision(ctx, this.atlas, layout, colors, theme, this.ownerMode, this.ownerImage, this.requestRedraw, hasNeedsDecision);
+    drawPantry(ctx, this.atlas, layout, colors, theme, now, hasTreadmillRunner);
+    drawSmoking(ctx, layout, colors, theme, now);
+    drawRestroom(ctx, this.atlas, layout, colors, theme);
+    drawExtra(ctx, layout, colors, theme);
+    drawOfficeDecor(ctx, layout, colors, theme);
+    const deskY = layout.fixtures?.decision?.deskY ?? (layout.rooms.decision.y + 106);
+    this.hitboxes = [{ kind: "owner", x: layout.rooms.decision.x + layout.rooms.decision.w / 2 - 72, y: Math.round(deskY - 62), w: 144, h: 107 }];
     for (const entry of buildOfficeRenderOrder({ stations, walkers })) {
       if (entry.kind === "station") {
         const { bot, index, desk, actor, bounds, seated } = entry;
