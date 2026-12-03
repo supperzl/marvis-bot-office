@@ -1,5 +1,5 @@
 import { BUILDING_SHELL_CONFIG, createOfficeLayout, roomSlotPoint } from "./layout.js";
-import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, walkDirectionFor } from "./pathfinding.js";
+import { doorwayGraph, facingForDelta, positionAt, routeToPoint, travelPlan, WALK_FPS, WALK_SPEED, WALK_VERTICAL_FPS, walkDirectionFor } from "./pathfinding.js";
 import { readTheme, subscribeThemeChanges } from "./theme.js";
 import { SpriteAtlas } from "./sprites.js";
 import { drawOwner } from "./owner-presets.js";
@@ -23,7 +23,7 @@ export const RENDER_PROP_PLAN = Object.freeze({
 export const REQUIRED_PROP_KEYS = Object.freeze([...new Set(Object.values(RENDER_PROP_PLAN).flat())]);
 export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
 export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
-export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
+export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, walk_up: WALK_VERTICAL_FPS, walk_down: WALK_VERTICAL_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
 export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, idleMs: 125 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
 export const PRIMARY_BOT_NAME = "个人助理";
@@ -1180,7 +1180,6 @@ export function resolveActorPose({
   const timeMs = Number(now || 0);
   if (walking) {
     const elapsedMs = actor?.plan ? Math.max(0, timeMs - Number(actor.beganAt || 0)) : timeMs;
-    const walkFps = actor?.plan?.fps || ANIMATION_FPS.walk;
     let vx = 0;
     let vy = 0;
     let carryFacing = actor?.facing;
@@ -1197,6 +1196,9 @@ export function resolveActorPose({
       vy = Number(actor.moveDy || 0);
     }
     const motion = walkDirectionFor(vx, vy, carryFacing);
+    const walkFps = motion.state === "walk"
+      ? (actor?.plan?.fps || ANIMATION_FPS.walk)
+      : (actor?.plan?.verticalFps || ANIMATION_FPS[motion.state] || WALK_VERTICAL_FPS);
     return { state: motion.state, frame: (elapsedMs / 1000) * walkFps, bobY: 0, facing: motion.facing };
   }
   if (!seated && (bot.needsDecision || zone === "decision")) {

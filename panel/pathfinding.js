@@ -2,6 +2,7 @@ export const WALK_SPEED_MIN = 55;
 export const WALK_SPEED_MAX = 65;
 export const WALK_SPEED = 55;
 export const WALK_FPS = 21;
+export const WALK_VERTICAL_FPS = 12;
 export const MIN_SEGMENT_LENGTH = 3;
 export const MIN_SEGMENT_DURATION_MS = 30;
 
@@ -410,6 +411,8 @@ export function walkDirectionFor(dx = 0, dy = 0, previousFacing = 1) {
   const prev = previousFacing === -1 ? -1 : 1;
   const adx = Math.abs(dx);
   const ady = Math.abs(dy);
+  if (ady > adx && dy < -0.5) return { state: "walk_up", facing: 1 };
+  if (ady > adx && dy > 0.5) return { state: "walk_down", facing: 1 };
   if (adx >= ady && dx < -0.5) return { state: "walk", facing: 1 };
   if (adx >= ady && dx > 0.5) return { state: "walk", facing: -1 };
   return { state: "walk", facing: prev };
@@ -459,6 +462,7 @@ export function travelPlan(path, speed = WALK_SPEED, initialFacing = 1) {
   return {
     speed: safeSpeed,
     fps: WALK_FPS,
+    verticalFps: WALK_VERTICAL_FPS,
     easing: "quadraticInOut",
     totalLength,
     segments,

@@ -37,6 +37,7 @@ import {
   WALK_SPEED,
   WALK_SPEED_MAX,
   WALK_SPEED_MIN,
+  WALK_VERTICAL_FPS,
   walkDirectionFor,
 } from "../panel/pathfinding.js";
 import { resolveAgentIcon } from "../panel/agent-icons.js";
@@ -73,7 +74,7 @@ import {
   reconcileOwnerFromSnapshot,
   reconcileOwnerResponse,
 } from "../panel/snapshot-policy.js";
-import { SpriteAtlas, tintedSheetKey } from "../panel/sprites.js";
+import { isScarfTintPixel, SpriteAtlas, tintedSheetKey, tintRgbaBuffer } from "../panel/sprites.js";
 import {
   clearOwnerImageCache,
   DEFAULT_OWNER_MODE,
@@ -141,11 +142,14 @@ test("wide desk to smoking uses lounge and smoking door chain, never restroom", 
   assert.ok(!names.includes("door_restroom")); assert.equal(intersectsRect(route, layout.rooms.restroom), false);
 });
 
-test("walking plan uses calm 55-65 px/s speed, 18-21 FPS 21-frame walk cadence, 60fps loop cadence, and faster treadmill cycle rate", () => {
+test("walking plan uses calm 55-65 px/s speed, 21 FPS horizontal / 12 FPS vertical cadence, 60fps loop cadence, and faster treadmill cycle rate", () => {
   assert.ok(WALK_SPEED >= 55 && WALK_SPEED <= 65, `expected WALK_SPEED in 55..65, got ${WALK_SPEED}`);
   assert.equal(WALK_SPEED, 55);
   assert.ok(WALK_FPS >= 18 && WALK_FPS <= 21, `expected WALK_FPS in 18..21, got ${WALK_FPS}`);
   assert.equal(WALK_FPS, 21);
+  assert.equal(WALK_VERTICAL_FPS, 12);
+  assert.equal(ANIMATION_FPS.walk_up, 12);
+  assert.equal(ANIMATION_FPS.walk_down, 12);
   assert.ok(ANIMATION_FPS.treadmill >= 9 && ANIMATION_FPS.treadmill <= 10, `expected treadmill FPS in 9..10, got ${ANIMATION_FPS.treadmill}`);
   assert.ok(ANIMATION_FPS.treadmill / 6 > WALK_FPS / 21, "treadmill should cycle visibly faster than calm upright walking");
   assert.ok(RENDER_LOOP_CADENCE.activeFps >= 60);
@@ -154,6 +158,7 @@ test("walking plan uses calm 55-65 px/s speed, 18-21 FPS 21-frame walk cadence, 
   const plan = travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 4 }]);
   assert.equal(plan.speed, 55);
   assert.equal(plan.fps, WALK_FPS);
+  assert.equal(plan.verticalFps, WALK_VERTICAL_FPS);
   assert.equal(plan.easing, "quadraticInOut");
   assert.equal(plan.segments[0].duration, Math.round(100 / 55 * 1000));
   assert.equal(plan.segments[1].duration, Math.max(MIN_SEGMENT_DURATION_MS, Math.round(4 / 55 * 1000)));
@@ -621,11 +626,11 @@ test("wide hallway spine routes top-row desks straight up to decision without de
   }
 });
 
-test("four-direction walk selection uses single upright walk sequence in all directions while preserving vertical facing", () => {
-  assert.deepEqual(walkDirectionFor(0, -40, 1), { state: "walk", facing: 1 });
-  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk", facing: -1 });
-  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk", facing: -1 });
-  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk", facing: -1 });
+test("four-direction walk selection chooses unflipped walk_up/walk_down at 12 FPS and left/right walk at 21 FPS", () => {
+  assert.deepEqual(walkDirectionFor(0, -40, 1), { state: "walk_up", facing: 1 });
+  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk_up", facing: 1 });
+  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk_down", facing: 1 });
+  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk_down", facing: 1 });
   assert.deepEqual(walkDirectionFor(-40, 0, -1), { state: "walk", facing: 1 });
   assert.deepEqual(walkDirectionFor(-20, 20, -1), { state: "walk", facing: 1 });
   assert.deepEqual(walkDirectionFor(40, 0, 1), { state: "walk", facing: -1 });
@@ -652,8 +657,8 @@ test("four-direction walk selection uses single upright walk sequence in all dir
   const tDown = 100 + segDown.midTime;
   stepActor(actor, tDown);
   const pDown = resolveActorPose({ actor, zone: "desk", walking: true, now: tDown });
-  assert.equal(pDown.state, "walk");
-  assert.equal(pDown.facing, -1);
+  assert.equal(pDown.state, "walk_down");
+  assert.equal(pDown.facing, 1);
 
   const tLeft = 100 + segLeft.midTime;
   stepActor(actor, tLeft);
@@ -664,11 +669,11 @@ test("four-direction walk selection uses single upright walk sequence in all dir
   const tUp = 100 + segUp.midTime;
   stepActor(actor, tUp);
   const pUp = resolveActorPose({ actor, zone: "desk", walking: true, now: tUp });
-  assert.equal(pUp.state, "walk");
+  assert.equal(pUp.state, "walk_up");
   assert.equal(pUp.facing, 1);
 
   const endpointPose = resolveActorPose({ actor, zone: "desk", walking: true, now: 100 + plan.duration });
-  assert.equal(endpointPose.state, "walk");
+  assert.equal(endpointPose.state, "walk_up");
   assert.equal(endpointPose.facing, 1);
 
   stepActor(actor, 100 + plan.duration);
@@ -684,24 +689,30 @@ test("four-direction walk selection uses single upright walk sequence in all dir
   assert.deepEqual(smokingIdle, { state: "walk", frame: 0, bobY: 0, facing: 1 });
 });
 
-test("atlas exposes 21 upright walk frames compatible with SpriteAtlas bottom-center drawing and omits sprint frames", () => {
+test("atlas exposes 21 walk frames plus 12 walk_up and 12 walk_down 70x101 frames compatible with SpriteAtlas drawing", () => {
   const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
-  const walkAnim = atlasData.anims.walk;
-  assert.ok(walkAnim, "walk missing from atlas.anims");
-  assert.equal(walkAnim.n, 21);
-  assert.ok(walkAnim.cw > 0 && walkAnim.ch > 0);
-  for (let i = 0; i < 21; i += 1) {
-    const rect = atlasData.chars[`walk_${i}`];
-    assert.ok(Array.isArray(rect) && rect.length === 4, `walk_${i} missing from atlas.chars`);
-    assert.equal(rect[2], walkAnim.cw);
-    assert.equal(rect[3], walkAnim.ch);
-  }
-  for (const deprecatedKey of ["walk_up", "walk_down"]) {
-    assert.equal(atlasData.anims[deprecatedKey], undefined, `${deprecatedKey} should be removed from atlas.anims`);
-    assert.ok(
-      !Object.keys(atlasData.chars).some((key) => key.startsWith(`${deprecatedKey}_`)),
-      `${deprecatedKey} frames should be removed from atlas.chars`,
-    );
+  const expectedSpecs = [
+    ["walk", 21, 21, "side", true],
+    ["walk_up", 12, 12, "back", false],
+    ["walk_down", 12, 12, "front", true],
+  ];
+  for (const [animKey, count, fps, view, eyes] of expectedSpecs) {
+    const anim = atlasData.anims[animKey];
+    assert.ok(anim, `${animKey} missing from atlas.anims`);
+    assert.equal(anim.n, count);
+    assert.equal(anim.cw, 70);
+    assert.equal(anim.ch, 101);
+    assert.equal(anim.fps, fps);
+    assert.deepEqual(anim.pivot, [35, 99]);
+    assert.equal(anim.view, view);
+    assert.equal(anim.eyes, eyes);
+    assert.deepEqual(anim.scarfRgb, [233, 36, 0]);
+    for (let i = 0; i < count; i += 1) {
+      const rect = atlasData.chars[`${animKey}_${i}`];
+      assert.ok(Array.isArray(rect) && rect.length === 4, `${animKey}_${i} missing from atlas.chars`);
+      assert.equal(rect[2], 70);
+      assert.equal(rect[3], 101);
+    }
   }
   for (const retained of ["working", "standby", "cheer", "treadmill", "sleep"]) {
     assert.ok(atlasData.anims[retained]?.n > 0, `${retained} should remain in atlas.anims`);
@@ -709,7 +720,7 @@ test("atlas exposes 21 upright walk frames compatible with SpriteAtlas bottom-ce
 
   const prevImage = globalThis.Image;
   globalThis.Image = class MockImage {
-    constructor() { this.complete = true; this.naturalWidth = 1072; this.naturalHeight = 362; }
+    constructor() { this.complete = true; this.naturalWidth = 1064; this.naturalHeight = 567; }
   };
   try {
     const atlas = new SpriteAtlas();
@@ -725,18 +736,20 @@ test("atlas exposes 21 upright walk frames compatible with SpriteAtlas bottom-ce
       },
     };
     const scale = 0.57;
-    for (let frame = 0; frame < 21; frame += 1) {
-      const expected = atlasData.chars[`walk_${frame}`];
-      const drawn = atlas.tintedCharacter(mockCtx, "#e53935", false, "walk", 200, 300, scale, frame, 1);
-      const call = drawCalls.at(-1);
-      assert.equal(call.sx, expected[0]);
-      assert.equal(call.sy, expected[1]);
-      assert.equal(call.sw, expected[2]);
-      assert.equal(call.sh, expected[3]);
-      assert.ok(Math.abs(call.dx - (-expected[2] * scale / 2)) < 1e-6);
-      assert.ok(Math.abs(call.dy - (-expected[3] * scale)) < 1e-6);
-      assert.ok(Math.abs(drawn.width - expected[2] * scale) < 1e-6);
-      assert.ok(Math.abs(drawn.height - expected[3] * scale) < 1e-6);
+    for (const [animKey, count] of [["walk", 21], ["walk_up", 12], ["walk_down", 12]]) {
+      for (let frame = 0; frame < count; frame += 1) {
+        const expected = atlasData.chars[`${animKey}_${frame}`];
+        const drawn = atlas.tintedCharacter(mockCtx, "#e53935", false, animKey, 200, 300, scale, frame, 1);
+        const call = drawCalls.at(-1);
+        assert.equal(call.sx, expected[0]);
+        assert.equal(call.sy, expected[1]);
+        assert.equal(call.sw, expected[2]);
+        assert.equal(call.sh, expected[3]);
+        assert.ok(Math.abs(call.dx - (-expected[2] * scale / 2)) < 1e-6);
+        assert.ok(Math.abs(call.dy - (-expected[3] * scale)) < 1e-6);
+        assert.ok(Math.abs(drawn.width - expected[2] * scale) < 1e-6);
+        assert.ok(Math.abs(drawn.height - expected[3] * scale) < 1e-6);
+      }
     }
   } finally {
     if (prevImage === undefined) delete globalThis.Image;
@@ -1250,12 +1263,12 @@ test("horizontal-to-vertical turns preserve facing seamlessly and arrival facing
   const actor = { x: 0, y: 0, facing: 1, plan, beganAt: 100, target: "coffee", zone: "coffee" };
   const tUp = 100 + upSeg.midTime;
   stepActor(actor, tUp);
-  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tUp }).state, "walk");
-  assert.equal(resolveActorPose({ actor, walking: true, now: tUp }).facing, -1);
+  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tUp }).state, "walk_up");
+  assert.equal(resolveActorPose({ actor, walking: true, now: tUp }).facing, 1);
 
   const tDown = 100 + downSeg.midTime;
   stepActor(actor, tDown);
-  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tDown }).state, "walk");
+  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tDown }).state, "walk_down");
   assert.equal(resolveActorPose({ actor, walking: true, now: tDown }).facing, 1);
 
   const layout = createOfficeLayout(1040, 6, 903);
@@ -1348,4 +1361,104 @@ test("route-wide easeInOutQuad traverses multi-corner collision-free office rout
     const endSpeed = stepSpeeds.at(-1);
     assert.ok(midSpeed > startSpeed * 2 && midSpeed > endSpeed * 2, `expected bell-shaped Quadratic.InOut curve: start=${startSpeed}, mid=${midSpeed}, end=${endSpeed}`);
   }
+});
+
+test("walk_up/walk_down metadata and tintedSheet caching preserve transparent/eye/black pixels across distinct scarf colors", () => {
+  const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
+  assert.equal(atlasData.anims.walk_up.view, "back");
+  assert.equal(atlasData.anims.walk_up.eyes, false);
+  assert.equal(atlasData.anims.walk_down.view, "front");
+  assert.equal(atlasData.anims.walk_down.eyes, true);
+
+  const [sr, sg, sb] = atlasData.anims.walk_up.scarfRgb;
+  assert.equal(isScarfTintPixel(sr, sg, sb, 255), true);
+  assert.equal(isScarfTintPixel(255, 255, 255, 255), false);
+  assert.equal(isScarfTintPixel(0, 0, 0, 255), false);
+  assert.equal(isScarfTintPixel(sr, sg, sb, 0), false);
+
+  const prevDoc = globalThis.document;
+  const prevImage = globalThis.Image;
+  const sampleTemplate = [
+    0, 0, 0, 0,         // transparent background pixel
+    0, 0, 0, 255,       // black silhouette pixel
+    255, 255, 255, 255, // front-view white eye pixel
+    sr, sg, sb, 255,    // walk_up / walk_down scarf pixel #1
+    sr, sg, sb, 255,    // walk_up / walk_down scarf pixel #2
+  ];
+  globalThis.Image = class MockCharsImage {
+    constructor() { this.complete = true; this.naturalWidth = 5; this.naturalHeight = 1; }
+  };
+  globalThis.document = {
+    createElement() {
+      const sheet = { width: 5, height: 1, data: new Uint8ClampedArray(sampleTemplate) };
+      sheet.getContext = () => ({
+        drawImage() {},
+        getImageData() { return { data: sheet.data }; },
+        putImageData(img) { sheet.data = img.data; },
+      });
+      return sheet;
+    },
+  };
+  try {
+    const atlas = new SpriteAtlas();
+    atlas.meta = atlasData;
+    const cyan = atlas.tintedSheet("#00a7c4", false);
+    const cyanCached = atlas.tintedSheet("#00a7c4", false);
+    const gold = atlas.tintedSheet("#e6a700", false);
+    const darkBlue = atlas.tintedSheet("#2563eb", true);
+
+    assert.equal(cyan, cyanCached);
+    assert.notEqual(cyan, gold);
+    assert.ok(atlas.tintedSheets.has(tintedSheetKey("#00a7c4", false)));
+    assert.ok(atlas.tintedSheets.has(tintedSheetKey("#e6a700", false)));
+
+    // Transparent, black, and white eye pixels are untouched in light mode; scarf pixels recolor distinctly with zero red left.
+    assert.deepEqual([...cyan.data.slice(0, 12)], [0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255]);
+    assert.deepEqual([...gold.data.slice(0, 12)], [0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255]);
+    assert.notDeepEqual([...cyan.data.slice(12)], [...gold.data.slice(12)]);
+    assert.equal(isScarfTintPixel(cyan.data[12], cyan.data[13], cyan.data[14], 255), false);
+    assert.ok(gold.data[13] > 150, "gold tint should elevate green channel cleanly out of deep scarf red");
+    assert.ok(darkBlue.data[4] > 0 && darkBlue.data[6] > darkBlue.data[4], "dark mode lifts silhouette contrast safely");
+    assert.equal(tintRgbaBuffer(new Uint8ClampedArray(sampleTemplate), "#00a7c4", false), 2);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevImage === undefined) delete globalThis.Image;
+    else globalThis.Image = prevImage;
+  }
+});
+
+test("four-direction resolver completes one 1s cycle at 12 FPS vertically and 21 FPS horizontally while rests stay frozen at walk_0", () => {
+  const up = resolveActorPose({ walking: true, dx: 0, dy: -20, now: 1000 });
+  const down = resolveActorPose({ walking: true, dx: 0, dy: 20, now: 1000 });
+  const left = resolveActorPose({ walking: true, dx: -20, dy: 0, now: 1000 });
+  const right = resolveActorPose({ walking: true, dx: 20, dy: 0, now: 1000 });
+
+  assert.deepEqual(up, { state: "walk_up", frame: 12, bobY: 0, facing: 1 });
+  assert.deepEqual(down, { state: "walk_down", frame: 12, bobY: 0, facing: 1 });
+  assert.deepEqual(left, { state: "walk", frame: 21, bobY: 0, facing: 1 });
+  assert.deepEqual(right, { state: "walk", frame: 21, bobY: 0, facing: -1 });
+
+  // Vertical motion never mirrors sprite horizontally regardless of previous facing.
+  assert.equal(walkDirectionFor(0, -10, -1).facing, 1);
+  assert.equal(walkDirectionFor(0, 10, -1).facing, 1);
+
+  // Rest poses at coffee, smoking, and decision wait remain at static walk frame 0 with preserved facing.
+  const actor = { x: 100, y: 100, facing: -1 };
+  assert.deepEqual(resolveActorPose({ actor, zone: "coffee", walking: false, now: 3456, targetCenterX: 160 }), {
+    state: "walk",
+    frame: 0,
+    bobY: 0,
+    facing: -1,
+  });
+  assert.deepEqual(resolveActorPose({ actor, zone: "smoking", walking: false, now: 3456, targetCenterX: 40 }), {
+    state: "walk",
+    frame: 0,
+    bobY: 0,
+    facing: 1,
+  });
+  const decPose = resolveActorPose({ bot: { needsDecision: true }, actor, zone: "decision", walking: false, now: 3456, ownerCenterX: 180 });
+  assert.equal(decPose.state, "walk");
+  assert.equal(decPose.frame, 0);
+  assert.equal(decPose.facing, -1);
 });

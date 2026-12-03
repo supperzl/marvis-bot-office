@@ -6,6 +6,28 @@ function scarfRgb(scarf) {
   return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
 }
 
+export function isScarfTintPixel(r, g, b, alpha = 255) {
+  return alpha >= 8 && r > 115 && r - g > 45 && r - b > 45;
+}
+
+export function tintRgbaBuffer(target, scarf = "#e51400", dark = false) {
+  const pixels = target?.data ? target : { data: target };
+  const [tr, tg, tb] = scarfRgb(scarf);
+  let tinted = 0;
+  for (let index = 0; index < pixels.data.length; index += 4) {
+    const r = pixels.data[index]; const g = pixels.data[index + 1]; const b = pixels.data[index + 2]; const alpha = pixels.data[index + 3];
+    if (alpha < 8) continue;
+    if (isScarfTintPixel(r, g, b, alpha)) {
+      const factor = Math.min(1.15, r / 229);
+      pixels.data[index] = Math.round(tr * factor); pixels.data[index + 1] = Math.round(tg * factor); pixels.data[index + 2] = Math.round(tb * factor);
+      tinted += 1;
+    } else if (dark && r < 40 && g < 40 && b < 40) {
+      pixels.data[index] = Math.min(255, r + 28); pixels.data[index + 1] = Math.min(255, g + 32); pixels.data[index + 2] = Math.min(255, b + 42);
+    }
+  }
+  return tinted;
+}
+
 export class SpriteAtlas {
   constructor() { this.meta = null; this.props = new Image(); this.chars = new Image(); this.tintedSheets = new Map(); }
   async load() {
@@ -29,17 +51,8 @@ export class SpriteAtlas {
     if (!this.chars.complete || !this.chars.naturalWidth || typeof document === "undefined") return this.chars;
     const sheet = document.createElement("canvas"); sheet.width = this.chars.naturalWidth; sheet.height = this.chars.naturalHeight;
     const ctx = sheet.getContext("2d", { willReadFrequently: true }); ctx.drawImage(this.chars, 0, 0);
-    const pixels = ctx.getImageData(0, 0, sheet.width, sheet.height); const [tr, tg, tb] = scarfRgb(scarf);
-    for (let index = 0; index < pixels.data.length; index += 4) {
-      const r = pixels.data[index]; const g = pixels.data[index + 1]; const b = pixels.data[index + 2]; const alpha = pixels.data[index + 3];
-      if (alpha < 8) continue;
-      if (r > 115 && r - g > 45 && r - b > 45) {
-        const factor = Math.min(1.15, r / 229);
-        pixels.data[index] = Math.round(tr * factor); pixels.data[index + 1] = Math.round(tg * factor); pixels.data[index + 2] = Math.round(tb * factor);
-      } else if (dark && r < 40 && g < 40 && b < 40) {
-        pixels.data[index] = Math.min(255, r + 28); pixels.data[index + 1] = Math.min(255, g + 32); pixels.data[index + 2] = Math.min(255, b + 42);
-      }
-    }
+    const pixels = ctx.getImageData(0, 0, sheet.width, sheet.height);
+    tintRgbaBuffer(pixels.data, scarf, dark);
     ctx.putImageData(pixels, 0, 0); this.tintedSheets.set(key, sheet); return sheet;
   }
   character(ctx, state, x, y, scale, frame = 0, facing = 1) {
