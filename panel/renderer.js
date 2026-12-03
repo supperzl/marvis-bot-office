@@ -24,6 +24,7 @@ export const REQUIRED_PROP_KEYS = Object.freeze([...new Set(Object.values(RENDER
 export const OCCUPIED_STATION_RENDER_PLAN = Object.freeze(["shadow", "desk", "screen", "character", "chair", "agentIcon"]);
 export const DESK_SEAT_RENDER = Object.freeze({ scale: .68, bottomOffset: 8 });
 export const ANIMATION_FPS = Object.freeze({ walk: WALK_FPS, treadmill: 9.5, working: 5.5, standby: 3.5, sleep: 2.5 });
+export const RENDER_LOOP_CADENCE = Object.freeze({ activeFps: 60, idleMs: 125 });
 export const DECISION_BOB = Object.freeze({ speed: 2.5, amplitude: 1.2 });
 export const PRIMARY_BOT_NAME = "个人助理";
 export const CHAIR_ICON_FACTORS = Object.freeze({ boss: .39, standard: .47 });
@@ -1406,7 +1407,8 @@ export class OfficeRenderer {
   loop(now) {
     if (document.hidden) { this.running = false; return; }
     const active = this.bots.some((bot) => Boolean(this.actors.get(bot.id)?.plan) || this.assignment[bot.id]?.zone === "treadmill" || Boolean(bot.needsDecision));
-    if (now - this.lastFrame >= (active ? 1000 / 30 : 125)) { this.lastFrame = now; this.draw(now); }
+    const minInterval = active ? (1000 / RENDER_LOOP_CADENCE.activeFps) * 0.9 : RENDER_LOOP_CADENCE.idleMs;
+    if (now - this.lastFrame >= minInterval) { this.lastFrame = now; this.draw(now); }
     requestAnimationFrame(this.loop);
   }
   advance(actor, now) { stepActor(actor, now); }

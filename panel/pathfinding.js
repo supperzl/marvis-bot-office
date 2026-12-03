@@ -1,7 +1,7 @@
-export const WALK_SPEED_MIN = 50;
-export const WALK_SPEED_MAX = 58;
+export const WALK_SPEED_MIN = 55;
+export const WALK_SPEED_MAX = 65;
 export const WALK_SPEED = 55;
-export const WALK_FPS = 4.4;
+export const WALK_FPS = 21;
 export const MIN_SEGMENT_LENGTH = 3;
 export const MIN_SEGMENT_DURATION_MS = 30;
 
@@ -389,6 +389,16 @@ export function intersectsRect(path, rect) {
   });
 }
 
+export function easeInOutQuad(t) {
+  const u = Math.max(0, Math.min(1, Number(t) || 0));
+  return u < 0.5 ? 2 * u * u : 1 - ((-2 * u + 2) ** 2) / 2;
+}
+
+function inverseEaseInOutQuad(progress) {
+  const p = Math.max(0, Math.min(1, Number(progress) || 0));
+  return p < 0.5 ? Math.sqrt(p / 2) : 1 - Math.sqrt((1 - p) / 2);
+}
+
 export function facingForDelta(dx, previousFacing = 1) {
   const fallback = previousFacing === -1 ? -1 : 1;
   if (dx > 0.5) return -1;
@@ -400,8 +410,6 @@ export function walkDirectionFor(dx = 0, dy = 0, previousFacing = 1) {
   const prev = previousFacing === -1 ? -1 : 1;
   const adx = Math.abs(dx);
   const ady = Math.abs(dy);
-  if (ady > adx && dy < -0.5) return { state: "walk_up", facing: prev };
-  if (ady > adx && dy > 0.5) return { state: "walk_down", facing: prev };
   if (adx >= ady && dx < -0.5) return { state: "walk", facing: 1 };
   if (adx >= ady && dx > 0.5) return { state: "walk", facing: -1 };
   return { state: "walk", facing: prev };
@@ -409,22 +417,53 @@ export function walkDirectionFor(dx = 0, dy = 0, previousFacing = 1) {
 
 export function travelPlan(path, speed = WALK_SPEED, initialFacing = 1) {
   const safeSpeed = Math.max(WALK_SPEED_MIN, Math.min(WALK_SPEED_MAX, speed));
+  const rawSegments = [];
+  for (let index = 1; index < (path || []).length; index += 1) {
+    const from = path[index - 1];
+    const to = path[index];
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.abs(dx) + Math.abs(dy);
+    if (length > 0) rawSegments.push({ from, to, dx, dy, length });
+  }
+
   let carryFacing = initialFacing === -1 ? -1 : 1;
-  const segments = (path || []).slice(1).map((node, index) => {
-    const from = path[index];
-    const dx = node.x - from.x;
-    const length = Math.abs(dx) + Math.abs(node.y - from.y);
-    if (length <= 0) return null;
-    carryFacing = facingForDelta(dx, carryFacing);
+  if (rawSegments.length && Math.abs(rawSegments[0].dx) <= 0.5) {
+    const firstHorizontal = rawSegments.find((seg) => Math.abs(seg.dx) > 0.5);
+    if (firstHorizontal) carryFacing = facingForDelta(firstHorizontal.dx, carryFacing);
+  }
+
+  const totalLength = rawSegments.reduce((sum, seg) => sum + seg.length, 0);
+  let cursorDist = 0;
+  const segments = rawSegments.map((seg) => {
+    carryFacing = facingForDelta(seg.dx, carryFacing);
+    const startDist = cursorDist;
+    const endDist = cursorDist + seg.length;
+    cursorDist = endDist;
     return {
-      from,
-      to: node,
-      length,
-      duration: Math.max(MIN_SEGMENT_DURATION_MS, Math.round(length / safeSpeed * 1000)),
+      from: seg.from,
+      to: seg.to,
+      length: seg.length,
+      startDist,
+      endDist,
+      duration: Math.max(MIN_SEGMENT_DURATION_MS, Math.round(seg.length / safeSpeed * 1000)),
       facing: carryFacing,
     };
-  }).filter(Boolean);
-  return { speed: safeSpeed, fps: WALK_FPS, segments, duration: segments.reduce((sum, segment) => sum + segment.duration, 0) };
+  });
+  const totalDuration = segments.reduce((sum, segment) => sum + segment.duration, 0);
+  for (const segment of segments) {
+    segment.startTime = totalLength > 0 ? inverseEaseInOutQuad(segment.startDist / totalLength) * totalDuration : 0;
+    segment.endTime = totalLength > 0 ? inverseEaseInOutQuad(segment.endDist / totalLength) * totalDuration : totalDuration;
+    segment.midTime = totalLength > 0 ? inverseEaseInOutQuad(((segment.startDist + segment.endDist) * 0.5) / totalLength) * totalDuration : totalDuration * 0.5;
+  }
+  return {
+    speed: safeSpeed,
+    fps: WALK_FPS,
+    easing: "quadraticInOut",
+    totalLength,
+    segments,
+    duration: totalDuration,
+  };
 }
 
 function directionFor(segment) {
@@ -436,16 +475,40 @@ function directionFor(segment) {
 
 export function positionAt(plan, elapsed) {
   if (!plan?.segments?.length) return null;
-  let remaining = Math.max(0, elapsed);
-  for (const segment of plan.segments) {
-    if (remaining <= segment.duration) {
-      const linear = Math.max(0, Math.min(1, remaining / segment.duration));
-      const eased = linear * linear * (3 - 2 * linear);
-      const { dx, dy, dir, facing } = directionFor(segment);
-      return { ...point(segment.from.x + dx * eased, segment.from.y + dy * eased), dx, dy, dir, facing };
-    }
-    remaining -= segment.duration;
+  const duration = Math.max(1, Number(plan.duration) || 0);
+  const totalLength = Number.isFinite(plan.totalLength)
+    ? plan.totalLength
+    : plan.segments.reduce((sum, segment) => sum + segment.length, 0);
+  const rawElapsed = Math.max(0, Number(elapsed) || 0);
+  const t = Math.max(0, Math.min(1, rawElapsed / duration));
+  if (t <= 0) {
+    const first = plan.segments[0];
+    return { ...point(first.from.x, first.from.y), ...directionFor(first) };
   }
-  const last = plan.segments.at(-1);
-  return last ? { ...point(last.to.x, last.to.y), ...directionFor(last) } : null;
+  if (t >= 1) {
+    const last = plan.segments.at(-1);
+    return { ...point(last.to.x, last.to.y), ...directionFor(last) };
+  }
+  const traveled = easeInOutQuad(t) * totalLength;
+  let active = plan.segments.at(-1);
+  let cursor = 0;
+  for (const segment of plan.segments) {
+    const startDist = Number.isFinite(segment.startDist) ? segment.startDist : cursor;
+    const endDist = Number.isFinite(segment.endDist) ? segment.endDist : startDist + segment.length;
+    cursor = endDist;
+    if (traveled <= endDist) {
+      active = segment;
+      break;
+    }
+  }
+  const segStart = Number.isFinite(active.startDist)
+    ? active.startDist
+    : plan.segments.slice(0, plan.segments.indexOf(active)).reduce((sum, s) => sum + s.length, 0);
+  const localProgress = active.length > 0 ? Math.max(0, Math.min(1, (traveled - segStart) / active.length)) : 1;
+  const info = directionFor(active);
+  return {
+    x: active.from.x + info.dx * localProgress,
+    y: active.from.y + info.dy * localProgress,
+    ...info,
+  };
 }

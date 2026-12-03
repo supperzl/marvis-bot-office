@@ -21,6 +21,7 @@ import { allocateSlots, SLOT_LIMITS } from "../panel/slacking.js";
 import {
   compactPath,
   doorwayGraph,
+  easeInOutQuad,
   facingForDelta,
   hitsSolidWall,
   intersectsRect,
@@ -58,6 +59,7 @@ import {
   isSeatedAtDesk,
   OCCUPIED_STATION_RENDER_PLAN,
   orderBotsStably,
+  RENDER_LOOP_CADENCE,
   RENDER_PROP_PLAN,
   REQUIRED_PROP_KEYS,
   resolveActorPose,
@@ -139,16 +141,20 @@ test("wide desk to smoking uses lounge and smoking door chain, never restroom", 
   assert.ok(!names.includes("door_restroom")); assert.equal(intersectsRect(route, layout.rooms.restroom), false);
 });
 
-test("walking plan uses calm 55 px/s speed, 4.2-4.5 walk FPS, tiny-turn floor, and distinct treadmill speed", () => {
-  assert.ok(WALK_SPEED >= 50 && WALK_SPEED <= 58, `expected WALK_SPEED in 50..58, got ${WALK_SPEED}`);
+test("walking plan uses calm 55-65 px/s speed, 18-21 FPS 21-frame walk cadence, 60fps loop cadence, and faster treadmill cycle rate", () => {
+  assert.ok(WALK_SPEED >= 55 && WALK_SPEED <= 65, `expected WALK_SPEED in 55..65, got ${WALK_SPEED}`);
   assert.equal(WALK_SPEED, 55);
-  assert.ok(WALK_FPS >= 4.2 && WALK_FPS <= 4.5, `expected WALK_FPS in 4.2..4.5, got ${WALK_FPS}`);
+  assert.ok(WALK_FPS >= 18 && WALK_FPS <= 21, `expected WALK_FPS in 18..21, got ${WALK_FPS}`);
+  assert.equal(WALK_FPS, 21);
   assert.ok(ANIMATION_FPS.treadmill >= 9 && ANIMATION_FPS.treadmill <= 10, `expected treadmill FPS in 9..10, got ${ANIMATION_FPS.treadmill}`);
-  assert.ok(ANIMATION_FPS.treadmill > WALK_FPS * 2);
+  assert.ok(ANIMATION_FPS.treadmill / 6 > WALK_FPS / 21, "treadmill should cycle visibly faster than calm upright walking");
+  assert.ok(RENDER_LOOP_CADENCE.activeFps >= 60);
+  assert.equal(RENDER_LOOP_CADENCE.idleMs, 125);
 
   const plan = travelPlan([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 4 }]);
   assert.equal(plan.speed, 55);
   assert.equal(plan.fps, WALK_FPS);
+  assert.equal(plan.easing, "quadraticInOut");
   assert.equal(plan.segments[0].duration, Math.round(100 / 55 * 1000));
   assert.equal(plan.segments[1].duration, Math.max(MIN_SEGMENT_DURATION_MS, Math.round(4 / 55 * 1000)));
 
@@ -183,25 +189,25 @@ test("directional facing flips right, unflipped left, and holds steady on vertic
     { x: 10, y: 10 },
   ]);
   const [segRight, segDown, segLeft, segUp] = plan.segments;
-  const pRight = positionAt(plan, segRight.duration * 0.5);
+  const pRight = positionAt(plan, segRight.midTime);
   assert.ok(pRight.dx > 0.5);
   assert.deepEqual(pRight.dir, { x: 1, y: 0 });
 
   const actor = { x: 0, y: 0, facing: 1, target: "dest", zone: "coffee", plan, beganAt: 100 };
-  stepActor(actor, 100 + segRight.duration * 0.5);
+  stepActor(actor, 100 + segRight.midTime);
   assert.equal(actor.facing, -1);
 
-  const tDown = 100 + segRight.duration + segDown.duration * 0.5;
+  const tDown = 100 + segDown.midTime;
   assert.equal(positionAt(plan, tDown - 100).dx, 0);
   stepActor(actor, tDown);
   assert.equal(actor.facing, -1);
 
-  const tLeft = 100 + segRight.duration + segDown.duration + segLeft.duration * 0.5;
+  const tLeft = 100 + segLeft.midTime;
   assert.ok(positionAt(plan, tLeft - 100).dx < -0.5);
   stepActor(actor, tLeft);
   assert.equal(actor.facing, 1);
 
-  const tUp = 100 + segRight.duration + segDown.duration + segLeft.duration + segUp.duration * 0.5;
+  const tUp = 100 + segUp.midTime;
   assert.equal(positionAt(plan, tUp - 100).dx, 0);
   stepActor(actor, tUp);
   assert.equal(actor.facing, 1);
@@ -615,11 +621,11 @@ test("wide hallway spine routes top-row desks straight up to decision without de
   }
 });
 
-test("four-direction walk selection picks walk_up, walk_down, and left/right walk while preserving vertical facing", () => {
-  assert.deepEqual(walkDirectionFor(0, -40, 1), { state: "walk_up", facing: 1 });
-  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk_up", facing: -1 });
-  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk_down", facing: -1 });
-  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk_down", facing: -1 });
+test("four-direction walk selection uses single upright walk sequence in all directions while preserving vertical facing", () => {
+  assert.deepEqual(walkDirectionFor(0, -40, 1), { state: "walk", facing: 1 });
+  assert.deepEqual(walkDirectionFor(10, -30, -1), { state: "walk", facing: -1 });
+  assert.deepEqual(walkDirectionFor(0, 40, -1), { state: "walk", facing: -1 });
+  assert.deepEqual(walkDirectionFor(-10, 30, -1), { state: "walk", facing: -1 });
   assert.deepEqual(walkDirectionFor(-40, 0, -1), { state: "walk", facing: 1 });
   assert.deepEqual(walkDirectionFor(-20, 20, -1), { state: "walk", facing: 1 });
   assert.deepEqual(walkDirectionFor(40, 0, 1), { state: "walk", facing: -1 });
@@ -637,32 +643,32 @@ test("four-direction walk selection picks walk_up, walk_down, and left/right wal
   const [segRight, segDown, segLeft, segUp] = plan.segments;
   const actor = { x: 0, y: 0, facing: 1, target: "desk:0", zone: "desk", plan, beganAt: 100 };
 
-  const tRight = 100 + segRight.duration * 0.5;
+  const tRight = 100 + segRight.midTime;
   stepActor(actor, tRight);
   const pRight = resolveActorPose({ actor, zone: "desk", walking: true, now: tRight });
   assert.equal(pRight.state, "walk");
   assert.equal(pRight.facing, -1);
 
-  const tDown = 100 + segRight.duration + segDown.duration * 0.5;
+  const tDown = 100 + segDown.midTime;
   stepActor(actor, tDown);
   const pDown = resolveActorPose({ actor, zone: "desk", walking: true, now: tDown });
-  assert.equal(pDown.state, "walk_down");
+  assert.equal(pDown.state, "walk");
   assert.equal(pDown.facing, -1);
 
-  const tLeft = 100 + segRight.duration + segDown.duration + segLeft.duration * 0.5;
+  const tLeft = 100 + segLeft.midTime;
   stepActor(actor, tLeft);
   const pLeft = resolveActorPose({ actor, zone: "desk", walking: true, now: tLeft });
   assert.equal(pLeft.state, "walk");
   assert.equal(pLeft.facing, 1);
 
-  const tUp = 100 + segRight.duration + segDown.duration + segLeft.duration + segUp.duration * 0.5;
+  const tUp = 100 + segUp.midTime;
   stepActor(actor, tUp);
   const pUp = resolveActorPose({ actor, zone: "desk", walking: true, now: tUp });
-  assert.equal(pUp.state, "walk_up");
+  assert.equal(pUp.state, "walk");
   assert.equal(pUp.facing, 1);
 
   const endpointPose = resolveActorPose({ actor, zone: "desk", walking: true, now: 100 + plan.duration });
-  assert.equal(endpointPose.state, "walk_up");
+  assert.equal(endpointPose.state, "walk");
   assert.equal(endpointPose.facing, 1);
 
   stepActor(actor, 100 + plan.duration);
@@ -674,26 +680,36 @@ test("four-direction walk selection picks walk_up, walk_down, and left/right wal
   assert.equal(waitPose.frame, 0);
   const coffeeIdle = resolveActorPose({ actor, zone: "coffee", walking: false, now: 5000 });
   assert.deepEqual(coffeeIdle, { state: "walk", frame: 0, bobY: 0, facing: 1 });
+  const smokingIdle = resolveActorPose({ actor, zone: "smoking", walking: false, now: 5000 });
+  assert.deepEqual(smokingIdle, { state: "walk", frame: 0, bobY: 0, facing: 1 });
 });
 
-test("atlas contains six walk_up and six walk_down frames compatible with SpriteAtlas bottom-center drawing", () => {
+test("atlas exposes 21 upright walk frames compatible with SpriteAtlas bottom-center drawing and omits sprint frames", () => {
   const atlasData = JSON.parse(readFileSync(new URL("../panel/assets/atlas.json", import.meta.url), "utf8"));
-  for (const animKey of ["walk_up", "walk_down"]) {
-    const anim = atlasData.anims[animKey];
-    assert.ok(anim, `${animKey} missing from atlas.anims`);
-    assert.equal(anim.n, 6);
-    assert.ok(anim.cw > 0 && anim.ch > 0);
-    for (let i = 0; i < 6; i += 1) {
-      const rect = atlasData.chars[`${animKey}_${i}`];
-      assert.ok(Array.isArray(rect) && rect.length === 4, `${animKey}_${i} missing from atlas.chars`);
-      assert.equal(rect[2], anim.cw);
-      assert.equal(rect[3], anim.ch);
-    }
+  const walkAnim = atlasData.anims.walk;
+  assert.ok(walkAnim, "walk missing from atlas.anims");
+  assert.equal(walkAnim.n, 21);
+  assert.ok(walkAnim.cw > 0 && walkAnim.ch > 0);
+  for (let i = 0; i < 21; i += 1) {
+    const rect = atlasData.chars[`walk_${i}`];
+    assert.ok(Array.isArray(rect) && rect.length === 4, `walk_${i} missing from atlas.chars`);
+    assert.equal(rect[2], walkAnim.cw);
+    assert.equal(rect[3], walkAnim.ch);
+  }
+  for (const deprecatedKey of ["walk_up", "walk_down"]) {
+    assert.equal(atlasData.anims[deprecatedKey], undefined, `${deprecatedKey} should be removed from atlas.anims`);
+    assert.ok(
+      !Object.keys(atlasData.chars).some((key) => key.startsWith(`${deprecatedKey}_`)),
+      `${deprecatedKey} frames should be removed from atlas.chars`,
+    );
+  }
+  for (const retained of ["working", "standby", "cheer", "treadmill", "sleep"]) {
+    assert.ok(atlasData.anims[retained]?.n > 0, `${retained} should remain in atlas.anims`);
   }
 
   const prevImage = globalThis.Image;
   globalThis.Image = class MockImage {
-    constructor() { this.complete = true; this.naturalWidth = 1080; this.naturalHeight = 359; }
+    constructor() { this.complete = true; this.naturalWidth = 1072; this.naturalHeight = 362; }
   };
   try {
     const atlas = new SpriteAtlas();
@@ -709,20 +725,18 @@ test("atlas contains six walk_up and six walk_down frames compatible with Sprite
       },
     };
     const scale = 0.57;
-    for (const animKey of ["walk_up", "walk_down"]) {
-      for (let frame = 0; frame < 6; frame += 1) {
-        const expected = atlasData.chars[`${animKey}_${frame}`];
-        const drawn = atlas.tintedCharacter(mockCtx, "#e53935", false, animKey, 200, 300, scale, frame, 1);
-        const call = drawCalls.at(-1);
-        assert.equal(call.sx, expected[0]);
-        assert.equal(call.sy, expected[1]);
-        assert.equal(call.sw, expected[2]);
-        assert.equal(call.sh, expected[3]);
-        assert.ok(Math.abs(call.dx - (-expected[2] * scale / 2)) < 1e-6);
-        assert.ok(Math.abs(call.dy - (-expected[3] * scale)) < 1e-6);
-        assert.ok(Math.abs(drawn.width - expected[2] * scale) < 1e-6);
-        assert.ok(Math.abs(drawn.height - expected[3] * scale) < 1e-6);
-      }
+    for (let frame = 0; frame < 21; frame += 1) {
+      const expected = atlasData.chars[`walk_${frame}`];
+      const drawn = atlas.tintedCharacter(mockCtx, "#e53935", false, "walk", 200, 300, scale, frame, 1);
+      const call = drawCalls.at(-1);
+      assert.equal(call.sx, expected[0]);
+      assert.equal(call.sy, expected[1]);
+      assert.equal(call.sw, expected[2]);
+      assert.equal(call.sh, expected[3]);
+      assert.ok(Math.abs(call.dx - (-expected[2] * scale / 2)) < 1e-6);
+      assert.ok(Math.abs(call.dy - (-expected[3] * scale)) < 1e-6);
+      assert.ok(Math.abs(drawn.width - expected[2] * scale) < 1e-6);
+      assert.ok(Math.abs(drawn.height - expected[3] * scale) < 1e-6);
     }
   } finally {
     if (prevImage === undefined) delete globalThis.Image;
@@ -1234,14 +1248,14 @@ test("horizontal-to-vertical turns preserve facing seamlessly and arrival facing
   assert.equal(rightAgainSeg.facing, -1);
 
   const actor = { x: 0, y: 0, facing: 1, plan, beganAt: 100, target: "coffee", zone: "coffee" };
-  const tUp = 100 + rightSeg.duration + upSeg.duration * 0.5;
+  const tUp = 100 + upSeg.midTime;
   stepActor(actor, tUp);
-  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tUp }).state, "walk_up");
+  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tUp }).state, "walk");
   assert.equal(resolveActorPose({ actor, walking: true, now: tUp }).facing, -1);
 
-  const tDown = 100 + rightSeg.duration + upSeg.duration + leftSeg.duration + downSeg.duration * 0.5;
+  const tDown = 100 + downSeg.midTime;
   stepActor(actor, tDown);
-  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tDown }).state, "walk_down");
+  assert.deepEqual(resolveActorPose({ actor, walking: true, now: tDown }).state, "walk");
   assert.equal(resolveActorPose({ actor, walking: true, now: tDown }).facing, 1);
 
   const layout = createOfficeLayout(1040, 6, 903);
@@ -1255,4 +1269,83 @@ test("horizontal-to-vertical turns preserve facing seamlessly and arrival facing
   assert.equal(destinationFacing({ zone: "smoking", slot: layout.slots.smoking[0] }), -1);
   assert.equal(destinationFacing({ zone: "smoking", slot: layout.slots.smoking[1] }), 1);
   assert.equal(resolveActorPose({ bot: { state: "working" }, zone: "desk", seated: true }).facing, 1);
+});
+
+test("easeInOutQuad curve and leading vertical pre-facing operate smoothly while active loop targets 60fps", () => {
+  assert.equal(easeInOutQuad(0), 0);
+  assert.equal(easeInOutQuad(0.5), 0.5);
+  assert.equal(easeInOutQuad(1), 1);
+  for (const t of [0.1, 0.25, 0.4, 0.7]) {
+    assert.ok(Math.abs(easeInOutQuad(t) + easeInOutQuad(1 - t) - 1) < 1e-9);
+  }
+  assert.ok(easeInOutQuad(0.1) < 0.1 && easeInOutQuad(0.9) > 0.9);
+  assert.ok(easeInOutQuad(0.55) - easeInOutQuad(0.45) > easeInOutQuad(0.1) - easeInOutQuad(0));
+
+  // Leading vertical egress pre-faces upcoming horizontal travel; purely vertical routes preserve initialFacing.
+  const egressRight = travelPlan([{ x: 0, y: 0 }, { x: 0, y: 24 }, { x: 80, y: 24 }], WALK_SPEED, 1);
+  assert.equal(egressRight.segments[0].facing, -1);
+  assert.equal(egressRight.segments[1].facing, -1);
+  const pureVertical = travelPlan([{ x: 0, y: 0 }, { x: 0, y: 60 }], WALK_SPEED, -1);
+  assert.equal(pureVertical.segments[0].facing, -1);
+
+  // Confirm active loop renders at 60 FPS (not clamped to 1000/30) while idle preserves 125ms throttle.
+  const rendererSrc = readFileSync(new URL("../panel/renderer.js", import.meta.url), "utf8");
+  assert.ok(rendererSrc.includes("RENDER_LOOP_CADENCE.activeFps"));
+  assert.equal(rendererSrc.includes("1000 / 30"), false);
+
+  // Confirm smoking idle never cycles frames over time.
+  const s1 = resolveActorPose({ zone: "smoking", walking: false, now: 1000 });
+  const s2 = resolveActorPose({ zone: "smoking", walking: false, now: 5500 });
+  assert.equal(s1.state, "walk");
+  assert.equal(s1.frame, 0);
+  assert.deepEqual(s1, s2);
+});
+
+test("route-wide easeInOutQuad traverses multi-corner collision-free office routes continuously with zero corner stops", () => {
+  for (const [width, botCount, vh, deskIndex, zone, hub] of [
+    [1040, 6, 903, 4, "smoking", "smoking_hub"],
+    [1040, 6, 903, 0, "decision", "decision_hub"],
+    [360, 6, 0, 1, "smoking", "smoking_hub"],
+  ]) {
+    const layout = createOfficeLayout(width, botCount, vh);
+    const graph = doorwayGraph(layout);
+    const desk = layout.desks[deskIndex];
+    const slot = roomSlotPoint(layout, zone, 0);
+    const route = routeToPoint(graph, desk, desk.id, hub, slot);
+    const plan = travelPlan(route, WALK_SPEED, 1);
+    assert.ok(plan.segments.length >= 3, `expected multi-corner route for ${width}px ${desk.id}->${zone}`);
+
+    // Include exact corner timestamps alongside dense 16ms samples so every step lies on one orthogonal leg.
+    const times = new Set([0, plan.duration]);
+    for (let elapsed = 16; elapsed < plan.duration; elapsed += 16) times.add(elapsed);
+    for (const seg of plan.segments) times.add(seg.endTime);
+    const sortedTimes = [...times].sort((a, b) => a - b);
+    const samples = sortedTimes.map((elapsed) => ({ elapsed, pos: positionAt(plan, elapsed) }));
+
+    let cumDist = 0;
+    const stepSpeeds = [];
+    for (let i = 1; i < samples.length; i += 1) {
+      const dt = (samples[i].elapsed - samples[i - 1].elapsed) / 1000;
+      const step = Math.hypot(samples[i].pos.x - samples[i - 1].pos.x, samples[i].pos.y - samples[i - 1].pos.y);
+      cumDist += step;
+      if (dt > 1e-4) stepSpeeds.push(step / dt);
+      assert.ok(step >= 0);
+      if (dt >= 0.01) assert.ok(step > 0, `expected continuous motion without stalls at t=${samples[i].elapsed}`);
+    }
+    assert.ok(Math.abs(cumDist - plan.totalLength) < 1e-6, `path length mismatch ${cumDist} vs ${plan.totalLength}`);
+
+    // Velocity across every interior corner remains strictly positive and smooth (no reset to zero).
+    for (let i = 0; i < plan.segments.length - 1; i += 1) {
+      const cornerTime = plan.segments[i].endTime;
+      const before = positionAt(plan, cornerTime - 16);
+      const after = positionAt(plan, cornerTime + 16);
+      const cornerDisplacement = Math.hypot(after.x - before.x, after.y - before.y);
+      assert.ok(cornerDisplacement > 0.8, `corner ${i} stalled (${cornerDisplacement}px over 32ms)`);
+    }
+
+    const startSpeed = stepSpeeds[0];
+    const midSpeed = stepSpeeds[Math.floor(stepSpeeds.length / 2)];
+    const endSpeed = stepSpeeds.at(-1);
+    assert.ok(midSpeed > startSpeed * 2 && midSpeed > endSpeed * 2, `expected bell-shaped Quadratic.InOut curve: start=${startSpeed}, mid=${midSpeed}, end=${endSpeed}`);
+  }
 });
